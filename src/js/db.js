@@ -2949,21 +2949,30 @@
     function getReferencedPdfIdsSet({ includeActiveSlots = true } = {}) {
       const referenced = new Set();
       const namesNeedingFallback = new Set();
+      const addName = (raw) => {
+        const nm = String(raw || '').trim().toLowerCase();
+        if (nm && nm !== 'manual' && nm !== 'unknown' && nm !== 'unknown pdf') namesNeedingFallback.add(nm);
+      };
       for (const q of (state.questions || [])) {
         if (!q) continue;
-        if (q.sourcePdfId) {
-          referenced.add(q.sourcePdfId);
-        } else {
-          const nm = String(q.sourcePdfName || q.sourcePdf || '').trim();
-          if (nm) namesNeedingFallback.add(nm);
-        }
+        if (q.sourcePdfId) referenced.add(q.sourcePdfId);
         if (q.solutionPdfId) referenced.add(q.solutionPdfId);
+        if (q.continuationPdfId) referenced.add(q.continuationPdfId);
+        if (q.answerKeyPdfId) referenced.add(q.answerKeyPdfId);
+        // Always check names as well so a stale/deduped sourcePdfId never causes the real PDF to be pruned!
+        addName(q.sourcePdfName);
+        addName(q.sourcePdf);
+        addName(q.solutionPdfName);
+        addName(q.solutionPdf);
       }
       for (const t of (state.savedTests || [])) {
         if (!t) continue;
         if (t.sourcePdfId) referenced.add(t.sourcePdfId);
         if (t.solutionPdfId) referenced.add(t.solutionPdfId);
         if (t.syllabusAttachment?.pdfId) referenced.add(t.syllabusAttachment.pdfId);
+        addName(t.sourcePdfName);
+        addName(t.solutionPdfName);
+        addName(t.syllabusAttachment?.name);
       }
       if (includeActiveSlots) {
         if (state.docs?.questions?.dbPdfId) referenced.add(state.docs.questions.dbPdfId);
@@ -2973,11 +2982,15 @@
         for (const s of (state.staged || [])) {
           if (s?.sourcePdfId) referenced.add(s.sourcePdfId);
           if (s?.solutionPdfId) referenced.add(s.solutionPdfId);
+          addName(s?.sourcePdfName || s?.sourcePdf);
+          addName(s?.solutionPdfName || s?.solutionPdf);
         }
       }
       if (namesNeedingFallback.size > 0) {
         for (const p of (state.storedPdfs || [])) {
-          if (p && p.id && namesNeedingFallback.has(String(p.name || '').trim())) {
+          if (!p || !p.id) continue;
+          const pNorm = String(p.name || '').trim().toLowerCase();
+          if (pNorm && namesNeedingFallback.has(pNorm)) {
             referenced.add(p.id);
           }
         }
@@ -3069,15 +3082,97 @@
         const inlineSrc = _storedPdfById.get(q.sourcePdfId);
         if (inlineSrc) return inlineSrc;
       }
-      const srcName = String(q?.sourcePdfName || q?.sourcePdf || '').trim();
-      if (srcName) {
+      const candidates = role === 'solutions'
+        ? [q?.solutionPdfName, q?.solutionPdf, q?.sourcePdfName, q?.sourcePdf]
+        : [q?.sourcePdfName, q?.sourcePdf];
+      for (const rawNm of candidates) {
+        const srcName = String(rawNm || '').trim();
+        if (!srcName) continue;
         const exactNameMatches = _storedPdfByName.get(srcName);
         if (exactNameMatches && exactNameMatches.length > 0) {
           return exactNameMatches.find((p) => p.role === role) || exactNameMatches[0];
         }
+        const lower = srcName.toLowerCase();
+        for (const [k, arr] of _storedPdfByName.entries()) {
+          if (String(k || '').trim().toLowerCase() === lower && arr.length > 0) {
+            return arr.find((p) => p.role === role) || arr[0];
+          }
+        }
       }
       return null;
     }
+
+    // v3.3.63: Find questions whose source PDF is missing from IndexedDB & allow 1-click PDF re-attachment
+    window.getMissingSourcePdfGroups = async function getMissingSourcePdfGroups() {
+      await ensureStoredPdfsIndexLoaded();
+      const groups = new Map();
+      for (const q of (state.questions || [])) {
+        if (!q || !q.id) continue;
+        const rec = getStoredPdfRecordForQuestion(q, 'questions');
+        if (rec) continue;
+        const rawName = String(q.sourcePdfName || q.sourcePdf || '').trim();
+        const isManual = !rawName || /^(manual|unknown|unknown pdf)$/i.test(rawName);
+        if (isManual && !q.sourcePdfId) continue;
+        const label = rawName || `Missing PDF (${String(q.sourcePdfId).slice(0, 12)})`;
+        const key = `${label}::${q.sourcePdfId || ''}`;
+        if (!groups.has(key)) {
+          groups.set(key, { key, label, sourcePdfId: q.sourcePdfId || '', count: 0, questionIds: [] });
+        }
+        const g = groups.get(key);
+        g.count++;
+        g.questionIds.push(q.id);
+      }
+      return Array.from(groups.values()).sort((a, b) => b.count - a.count);
+    };
+
+    window.reattachSourcePdfToQuestions = async function reattachSourcePdfToQuestions(questionIds, file) {
+      if (!file || !Array.isArray(questionIds) || questionIds.length === 0) {
+        return { pdfId: '', updatedCount: 0 };
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const pdfId = await savePdfToDB('questions', file.name, file.type || 'application/pdf', bytes);
+      const idSet = new Set(questionIds);
+      let updatedCount = 0;
+
+      if (storageMode === 'indexeddb' && typeof idbGetBatchByKeys === 'function' && typeof idbPutBatch === 'function') {
+        const BATCH = 50;
+        for (let i = 0; i < questionIds.length; i += BATCH) {
+          const slice = questionIds.slice(i, i + BATCH);
+          const fulls = await idbGetBatchByKeys('questions', slice);
+          const toWrite = [];
+          for (const fq of fulls) {
+            if (!fq || !fq.id || !idSet.has(fq.id)) continue;
+            fq.sourcePdfId = pdfId;
+            fq.sourcePdfName = file.name;
+            if (!fq.sourcePdf) fq.sourcePdf = file.name;
+            toWrite.push(fq);
+            const mem = getQuestionByIdFast(fq.id);
+            if (mem) {
+              mem.sourcePdfId = pdfId;
+              mem.sourcePdfName = file.name;
+              if (!mem.sourcePdf) mem.sourcePdf = file.name;
+            }
+            updatedCount++;
+          }
+          if (toWrite.length > 0) await idbPutBatch('questions', toWrite);
+          if (typeof bgYield === 'function') await bgYield();
+        }
+      } else {
+        for (const id of questionIds) {
+          const q = getQuestionByIdFast(id);
+          if (!q) continue;
+          q.sourcePdfId = pdfId;
+          q.sourcePdfName = file.name;
+          if (!q.sourcePdf) q.sourcePdf = file.name;
+          updatedCount++;
+        }
+      }
+      _storedPdfCacheRef = null;
+      if (typeof flushQuestionsLightIndexNow === 'function') {
+        await flushQuestionsLightIndexNow();
+      }
+      return { pdfId, updatedCount };
+    };
 
     function getSolutionPdfRecordForQuestion(q) {
       return getStoredPdfRecordForQuestion(q, 'solutions');
