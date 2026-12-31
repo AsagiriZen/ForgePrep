@@ -1526,7 +1526,7 @@
           <div class="sidebar-label leading-tight truncate">
             <div class="flex items-center gap-1.5">
               <span class="font-black text-slate-900 text-[17px] tracking-tight leading-none">ForgePrep</span>
-              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.56</span>
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.57</span>
             </div>
             <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 mt-0.5 block">PDF2CBT Studio</span>
           </div>
@@ -7933,33 +7933,71 @@
     }
 
     let _bankLazyHydrateTimer = null;
+    let _bankLazyObserver = null;
+    async function hydrateLazyImgElements(els) {
+      const valid = (els || []).filter((el) => el && el.isConnected && el.dataset?.lazyQimg && el.dataset.lazyPending !== '1');
+      if (valid.length === 0) return;
+      for (const el of valid) el.dataset.lazyPending = '1';
+      const ids = Array.from(new Set(valid.map((el) => el.dataset.lazyQimg).filter(Boolean)));
+      await hydrateQuestionsBatch(ids);
+      for (const el of valid) {
+        if (!el.isConnected) continue;
+        const id = el.dataset.lazyQimg;
+        const q = getQuestionByIdFast(id);
+        if (!q) continue;
+        if (q.imageDataUrl) {
+          const img = document.createElement('img');
+          img.src = q.imageDataUrl;
+          img.alt = 'Question';
+          img.className = el.dataset.lazyClass || 'max-w-full max-h-44 h-auto rounded-lg border border-slate-200 bg-white';
+          el.replaceWith(img);
+        } else if (!String(q.text || '').trim()) {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = renderMissingQImageFallbackHtml(q);
+          if (wrap.firstElementChild) el.replaceWith(wrap.firstElementChild);
+        } else {
+          el.remove();
+        }
+      }
+    }
     function scheduleHydrateVisibleBankImages() {
       clearTimeout(_bankLazyHydrateTimer);
-      _bankLazyHydrateTimer = setTimeout(async () => {
-        const els = Array.from(document.querySelectorAll('[data-lazy-qimg]'));
+      _bankLazyHydrateTimer = setTimeout(() => {
+        const els = Array.from(document.querySelectorAll('[data-lazy-qimg]')).filter((el) => el.dataset.lazyPending !== '1');
         if (els.length === 0) return;
-        const ids = els.map((el) => el.dataset.lazyQimg).filter(Boolean);
-        await hydrateQuestionsBatch(ids);
-        for (const el of els) {
-          if (!el.isConnected) continue;
-          const id = el.dataset.lazyQimg;
-          const q = getQuestionByIdFast(id);
-          if (!q) continue;
-          if (q.imageDataUrl) {
-            const img = document.createElement('img');
-            img.src = q.imageDataUrl;
-            img.alt = 'Question';
-            img.className = el.dataset.lazyClass || 'max-w-full max-h-44 h-auto rounded-lg border border-slate-200 bg-white';
-            el.replaceWith(img);
-          } else if (!String(q.text || '').trim()) {
-            const wrap = document.createElement('div');
-            wrap.innerHTML = renderMissingQImageFallbackHtml(q);
-            if (wrap.firstElementChild) el.replaceWith(wrap.firstElementChild);
-          } else {
-            el.remove();
+        // v3.3.57: Only hydrate viewport-visible cards (prevents 1,000-image RAM/IDB freeze on low-RAM laptops)
+        if (typeof IntersectionObserver === 'function') {
+          if (_bankLazyObserver) {
+            try { _bankLazyObserver.disconnect(); } catch {}
           }
+          let pendingVisible = [];
+          let flushTimer = null;
+          _bankLazyObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              _bankLazyObserver.unobserve(entry.target);
+              pendingVisible.push(entry.target);
+            }
+            if (pendingVisible.length > 0 && !flushTimer) {
+              flushTimer = setTimeout(() => {
+                const batch = pendingVisible.splice(0, 24);
+                flushTimer = null;
+                hydrateLazyImgElements(batch).catch(() => {});
+                if (pendingVisible.length > 0) {
+                  flushTimer = setTimeout(() => {
+                    const nextBatch = pendingVisible.splice(0, 24);
+                    flushTimer = null;
+                    hydrateLazyImgElements(nextBatch).catch(() => {});
+                  }, 40);
+                }
+              }, 20);
+            }
+          }, { rootMargin: '400px 0px' });
+          for (const el of els) _bankLazyObserver.observe(el);
+        } else {
+          hydrateLazyImgElements(els.slice(0, 24)).catch(() => {});
         }
-      }, 20);
+      }, 25);
     }
 
     window.diagnoseQuestionImageHealth = function diagnoseQuestionImageHealth(targetQs = null) {
@@ -9016,22 +9054,45 @@
       return { removedCount: orphanIds.length, keptCount: allKeys.length - orphanIds.length, freedBytes };
     }
 
+    let _storedPdfCacheRef = null;
+    let _storedPdfCacheLen = -1;
+    let _storedPdfById = new Map();
+    let _storedPdfByName = new Map();
+    function _ensureStoredPdfLookupMaps() {
+      const list = Array.isArray(state.storedPdfs) ? state.storedPdfs : [];
+      if (list === _storedPdfCacheRef && list.length === _storedPdfCacheLen) return;
+      _storedPdfCacheRef = list;
+      _storedPdfCacheLen = list.length;
+      _storedPdfById = new Map();
+      _storedPdfByName = new Map();
+      for (const p of list) {
+        if (!p) continue;
+        if (p.id && !_storedPdfById.has(p.id)) _storedPdfById.set(p.id, p);
+        const nm = String(p.name || '').trim();
+        if (nm) {
+          let arr = _storedPdfByName.get(nm);
+          if (!arr) { arr = []; _storedPdfByName.set(nm, arr); }
+          arr.push(p);
+        }
+      }
+    }
     function getStoredPdfRecordForQuestion(q, role = 'solutions') {
+      _ensureStoredPdfLookupMaps();
       const idField = role === 'questions' ? q?.sourcePdfId : q?.solutionPdfId;
       if (idField) {
-        const exact = state.storedPdfs.find((p) => p.id === idField);
+        const exact = _storedPdfById.get(idField);
         if (exact) return exact;
       }
       // v3.3.44: For inline-solution PDFs (e.g. Chemistry Consolidates) where no separate solutionPdfId was linked,
       // fall back to the question's own sourcePdfId instead of grabbing an unrelated Solutions PDF!
       if (role === 'solutions' && q?.sourcePdfId) {
-        const inlineSrc = state.storedPdfs.find((p) => p.id === q.sourcePdfId);
+        const inlineSrc = _storedPdfById.get(q.sourcePdfId);
         if (inlineSrc) return inlineSrc;
       }
       const srcName = String(q?.sourcePdfName || q?.sourcePdf || '').trim();
       if (srcName) {
-        const exactNameMatches = state.storedPdfs.filter((p) => p && String(p.name || '').trim() === srcName);
-        if (exactNameMatches.length > 0) {
+        const exactNameMatches = _storedPdfByName.get(srcName);
+        if (exactNameMatches && exactNameMatches.length > 0) {
           return exactNameMatches.find((p) => p.role === role) || exactNameMatches[0];
         }
       }
@@ -14407,7 +14468,7 @@
           return;
         }
         const clientPayloadStr = JSON.stringify({
-          appVersion: 'v3.3.56',
+          appVersion: 'v3.3.57',
           issueType: issueMeta.issueType,
           affectedQuestions: issueMeta.affectedQuestions,
           userNote: issueMeta.userNote,
@@ -24243,8 +24304,10 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
 
     function buildFolderBreadcrumbs(folderId) {
       const chain = [];
+      const seen = new Set();
       let cur = state.folders.find((f) => f.id === folderId);
-      while (cur) {
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
         chain.unshift(cur);
         cur = cur.parentId ? state.folders.find((f) => f.id === cur.parentId) : null;
       }
@@ -24952,7 +25015,6 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         }));
         bindFolderTestBarActions(container);
         bindSortFilterBar(container, 'bank', renderBank);
-        if (window.lucide) lucide.createIcons();
         return;
       }
 
@@ -25322,7 +25384,19 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         return allSort === 'desc' ? -cmp : cmp;
       });
       state.bankLastVisibleIds = filtered.map((q) => q.id);
-      listEl.innerHTML = filtered.map((q) => renderQuestionBankCard(q, showKeys)).join('');
+      const PAGE_STEP = 60;
+      const limit = Math.max(PAGE_STEP, Number(state.bankAllRenderLimit) || PAGE_STEP);
+      const slice = filtered.slice(0, limit);
+      const remaining = Math.max(0, filtered.length - slice.length);
+      listEl.innerHTML = slice.map((q) => renderQuestionBankCard(q, showKeys)).join('') + (remaining > 0 ? `
+        <div class="col-span-full flex flex-wrap items-center justify-center gap-2 pt-3">
+          <button type="button" id="bank-all-load-more-btn" class="px-4 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-400 text-xs font-bold text-slate-700 hover:text-blue-700 shadow-2xs transition">Show ${Math.min(PAGE_STEP, remaining)} More (${slice.length} of ${filtered.length})</button>
+        </div>` : '');
+      document.getElementById('bank-all-load-more-btn')?.addEventListener('click', () => {
+        state.bankAllRenderLimit = limit + PAGE_STEP;
+        renderBankAllQuestions();
+        if (window.lucide) lucide.createIcons();
+      });
     }
 
     // ==================== FOLDER / BOOK MODAL HELPERS ====================
@@ -34977,7 +35051,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         const base = storageMode === 'indexeddb' ? 'IndexedDB Active' : 'Local Storage';
         el.textContent = navigator.onLine ? base : `${base} (Offline)`;
       };
-      const CURRENT_APP_VERSION = 'v3.3.56';
+      const CURRENT_APP_VERSION = 'v3.3.57';
       let _updateCheckInFlight = false;
       const checkForAppUpdate = async (silent = true) => {
         if (!navigator.onLine || _updateCheckInFlight) return;
@@ -42566,14 +42640,30 @@ Return an entry for EVERY item in the batch.`;
 
     function findCrossBookPyqDuplicates(questions = (typeof state !== 'undefined' ? state.questions : [])) {
       const pool = (questions || []).filter((q) => q && !q.isTestOnly && !q.savedTestId && !q.sourceTestId);
-      // Pre-bucket by Subject + AnswerKey (or text prefix) to stay O(N) fast on 5,000+ Qs
+      // v3.3.57: Precompute normalized fields ONCE (O(N)) and sub-bucket strictly so 5,000+ Qs never freeze UI
+      const metaById = new Map();
       const buckets = new Map();
+      const addToBucket = (bk, item) => {
+        let arr = buckets.get(bk);
+        if (!arr) { arr = []; buckets.set(bk, arr); }
+        arr.push(item);
+      };
       for (const q of pool) {
         const subj = q.subject || 'General';
         const key = normalizeDupAnswerKey(q);
-        const bk = key ? `${subj}::${key}` : `${subj}::__nokey__`;
-        if (!buckets.has(bk)) buckets.set(bk, []);
-        buckets.get(bk).push(q);
+        const yrBase = extractDupPyqYearKey(q).slice(0, 4);
+        const chap = normalizeDupChapterName(q.topic);
+        const txtNorm = String(q.text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const txtKey = txtNorm.length >= 30 ? txtNorm.slice(0, 60) : '';
+        const src = getQuestionDistinctSourceBucket(q);
+        const hasHash = Boolean(q.pHash && q.pHash.length === 16);
+        const item = { q, id: q.id, subj, key, yrBase, chap, txtNorm, txtKey, src, hasHash };
+        metaById.set(q.id, item);
+
+        if (txtKey) addToBucket(`txt::${subj}::${txtKey}`, item);
+        if (key && yrBase) addToBucket(`ky::${subj}::${key}::${yrBase}`, item);
+        if (key && chap) addToBucket(`kc::${subj}::${key}::${chap}`, item);
+        if (key && hasHash) addToBucket(`kh::${subj}::${key}::${q.pHash.slice(0, 2)}`, item);
       }
 
       const parent = new Map();
@@ -42589,19 +42679,46 @@ Return an entry for EVERY item in the batch.`;
         if (ra !== rb) parent.set(rb, ra);
       };
       const pairReasonMap = new Map();
+      const checkedPairs = new Set();
+      const MAX_BUCKET_SCAN = 120;
 
       for (const group of buckets.values()) {
         if (group.length < 2) continue;
-        for (let i = 0; i < group.length; i++) {
-          const qi = group[i];
-          if (!parent.has(qi.id)) parent.set(qi.id, qi.id);
-          for (let j = i + 1; j < group.length; j++) {
-            const qj = group[j];
-            if (!parent.has(qj.id)) parent.set(qj.id, qj.id);
-            const match = areQuestionsCrossBookDuplicates(qi, qj);
+        const limit = Math.min(group.length, MAX_BUCKET_SCAN);
+        for (let i = 0; i < limit; i++) {
+          const mi = group[i];
+          for (let j = i + 1; j < limit; j++) {
+            const mj = group[j];
+            if (mi.src === mj.src) continue;
+            const pairKey = mi.id < mj.id ? `${mi.id}|${mj.id}` : `${mj.id}|${mi.id}`;
+            if (checkedPairs.has(pairKey)) continue;
+            checkedPairs.add(pairKey);
+
+            const sameYear = Boolean(mi.yrBase && mj.yrBase && mi.yrBase === mj.yrBase);
+            const sameChap = Boolean(mi.chap && mj.chap && (mi.chap === mj.chap || mi.chap.includes(mj.chap) || mj.chap.includes(mi.chap)));
+            const hasHashes = mi.hasHash && mj.hasHash;
+            const pDist = hasHashes ? hammingDistanceHex64(mi.q.pHash, mj.q.pHash) : 999;
+            const sameText = mi.txtNorm.length >= 30 && mj.txtNorm.length >= 30 && mi.txtNorm.slice(0, 140) === mj.txtNorm.slice(0, 140);
+            if (hasHashes && pDist > 18 && !sameText) continue;
+
+            let match = null;
+            const reasons = [];
+            if (sameText) reasons.push('Text Match');
+            if (hasHashes && pDist <= 10) reasons.push(`Visual ${Math.round(((64 - pDist) / 64) * 100)}%`);
+            if (sameYear) reasons.push(`PYQ ${mi.yrBase}`);
+            if (sameChap) reasons.push('Same Chapter');
+            if (mi.key && mj.key && mi.key === mj.key) reasons.push(`Key ${mi.key}`);
+
+            if (sameText) match = { score: 100, reasons };
+            else if (hasHashes && pDist <= 6 && ((mi.key && mj.key && mi.key === mj.key) || sameChap)) match = { score: 95 - pDist, reasons };
+            else if (mi.key && mj.key && mi.key === mj.key && sameYear && sameChap && (!hasHashes || pDist <= 14)) match = { score: hasHashes ? (90 - pDist) : 78, reasons };
+            else if (hasHashes && pDist <= 10 && mi.key && mj.key && mi.key === mj.key && (sameYear || sameChap)) match = { score: 88 - pDist, reasons };
+
             if (match) {
-              union(qi.id, qj.id);
-              pairReasonMap.set(`${qi.id}|${qj.id}`, match);
+              if (!parent.has(mi.id)) parent.set(mi.id, mi.id);
+              if (!parent.has(mj.id)) parent.set(mj.id, mj.id);
+              union(mi.id, mj.id);
+              pairReasonMap.set(`${mi.id}|${mj.id}`, match);
             }
           }
         }
@@ -43270,7 +43387,7 @@ Return an entry for EVERY item in the batch.`;
           await loadJsonLayoutProfiles();
           if (typeof showToast === 'function') showToast('Checked for updates & refreshed offline shell + JSON profiles!', 'success');
         } catch {
-          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.56.', 'info');
+          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.57.', 'info');
         }
       }
 
@@ -43654,7 +43771,7 @@ Return an entry for EVERY item in the batch.`;
         const safePack = {
           format: 'forgeprep-test-pack',
           schemaVersion: 1,
-          appVersion: 'v3.3.56',
+          appVersion: 'v3.3.57',
           exportedAt: new Date().toISOString(),
           title: title || 'ForgePrep Test Pack',
           questions: qs.map((q) => {
@@ -45058,10 +45175,21 @@ Return an entry for EVERY item in the batch.`;
         });
       }
 
-      const inlineCropObserver = new MutationObserver(() => {
+      let _icropObsTimer = null;
+      const scanInlineCropTargets = () => {
         document.querySelectorAll('#practice-container img, #cbt-result-view img').forEach(attachInlineEdgeCropperToImg);
+      };
+      const inlineCropObserver = new MutationObserver(() => {
+        if (_icropObsTimer) return;
+        _icropObsTimer = setTimeout(() => { _icropObsTimer = null; scanInlineCropTargets(); }, 60);
       });
-      inlineCropObserver.observe(document.body, { childList: true, subtree: true });
+      // v3.3.57: Observe ONLY Practice & CBT Result containers (never entire document.body)
+      const _icropRoots = [document.getElementById('practice-container'), document.getElementById('cbt-result-view')].filter(Boolean);
+      if (_icropRoots.length > 0) {
+        for (const root of _icropRoots) inlineCropObserver.observe(root, { childList: true, subtree: true });
+      } else {
+        inlineCropObserver.observe(document.body, { childList: true, subtree: true });
+      }
 
       // BOOTSTRAP v3.2 MODULE
       // =====================================================================

@@ -540,7 +540,18 @@
         });
       }
 
-      const inlineCropObserver = new MutationObserver(() => {
+      let _icropObsTimer = null;
+      const scanInlineCropTargets = () => {
         document.querySelectorAll('#practice-container img, #cbt-result-view img').forEach(attachInlineEdgeCropperToImg);
+      };
+      const inlineCropObserver = new MutationObserver(() => {
+        if (_icropObsTimer) return;
+        _icropObsTimer = setTimeout(() => { _icropObsTimer = null; scanInlineCropTargets(); }, 60);
       });
-      inlineCropObserver.observe(document.body, { childList: true, subtree: true });
+      // v3.3.57: Observe ONLY Practice & CBT Result containers (never entire document.body)
+      const _icropRoots = [document.getElementById('practice-container'), document.getElementById('cbt-result-view')].filter(Boolean);
+      if (_icropRoots.length > 0) {
+        for (const root of _icropRoots) inlineCropObserver.observe(root, { childList: true, subtree: true });
+      } else {
+        inlineCropObserver.observe(document.body, { childList: true, subtree: true });
+      }

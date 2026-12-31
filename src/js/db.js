@@ -1839,33 +1839,71 @@
     }
 
     let _bankLazyHydrateTimer = null;
+    let _bankLazyObserver = null;
+    async function hydrateLazyImgElements(els) {
+      const valid = (els || []).filter((el) => el && el.isConnected && el.dataset?.lazyQimg && el.dataset.lazyPending !== '1');
+      if (valid.length === 0) return;
+      for (const el of valid) el.dataset.lazyPending = '1';
+      const ids = Array.from(new Set(valid.map((el) => el.dataset.lazyQimg).filter(Boolean)));
+      await hydrateQuestionsBatch(ids);
+      for (const el of valid) {
+        if (!el.isConnected) continue;
+        const id = el.dataset.lazyQimg;
+        const q = getQuestionByIdFast(id);
+        if (!q) continue;
+        if (q.imageDataUrl) {
+          const img = document.createElement('img');
+          img.src = q.imageDataUrl;
+          img.alt = 'Question';
+          img.className = el.dataset.lazyClass || 'max-w-full max-h-44 h-auto rounded-lg border border-slate-200 bg-white';
+          el.replaceWith(img);
+        } else if (!String(q.text || '').trim()) {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = renderMissingQImageFallbackHtml(q);
+          if (wrap.firstElementChild) el.replaceWith(wrap.firstElementChild);
+        } else {
+          el.remove();
+        }
+      }
+    }
     function scheduleHydrateVisibleBankImages() {
       clearTimeout(_bankLazyHydrateTimer);
-      _bankLazyHydrateTimer = setTimeout(async () => {
-        const els = Array.from(document.querySelectorAll('[data-lazy-qimg]'));
+      _bankLazyHydrateTimer = setTimeout(() => {
+        const els = Array.from(document.querySelectorAll('[data-lazy-qimg]')).filter((el) => el.dataset.lazyPending !== '1');
         if (els.length === 0) return;
-        const ids = els.map((el) => el.dataset.lazyQimg).filter(Boolean);
-        await hydrateQuestionsBatch(ids);
-        for (const el of els) {
-          if (!el.isConnected) continue;
-          const id = el.dataset.lazyQimg;
-          const q = getQuestionByIdFast(id);
-          if (!q) continue;
-          if (q.imageDataUrl) {
-            const img = document.createElement('img');
-            img.src = q.imageDataUrl;
-            img.alt = 'Question';
-            img.className = el.dataset.lazyClass || 'max-w-full max-h-44 h-auto rounded-lg border border-slate-200 bg-white';
-            el.replaceWith(img);
-          } else if (!String(q.text || '').trim()) {
-            const wrap = document.createElement('div');
-            wrap.innerHTML = renderMissingQImageFallbackHtml(q);
-            if (wrap.firstElementChild) el.replaceWith(wrap.firstElementChild);
-          } else {
-            el.remove();
+        // v3.3.57: Only hydrate viewport-visible cards (prevents 1,000-image RAM/IDB freeze on low-RAM laptops)
+        if (typeof IntersectionObserver === 'function') {
+          if (_bankLazyObserver) {
+            try { _bankLazyObserver.disconnect(); } catch {}
           }
+          let pendingVisible = [];
+          let flushTimer = null;
+          _bankLazyObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              _bankLazyObserver.unobserve(entry.target);
+              pendingVisible.push(entry.target);
+            }
+            if (pendingVisible.length > 0 && !flushTimer) {
+              flushTimer = setTimeout(() => {
+                const batch = pendingVisible.splice(0, 24);
+                flushTimer = null;
+                hydrateLazyImgElements(batch).catch(() => {});
+                if (pendingVisible.length > 0) {
+                  flushTimer = setTimeout(() => {
+                    const nextBatch = pendingVisible.splice(0, 24);
+                    flushTimer = null;
+                    hydrateLazyImgElements(nextBatch).catch(() => {});
+                  }, 40);
+                }
+              }, 20);
+            }
+          }, { rootMargin: '400px 0px' });
+          for (const el of els) _bankLazyObserver.observe(el);
+        } else {
+          hydrateLazyImgElements(els.slice(0, 24)).catch(() => {});
         }
-      }, 20);
+      }, 25);
     }
 
     window.diagnoseQuestionImageHealth = function diagnoseQuestionImageHealth(targetQs = null) {
@@ -2922,22 +2960,45 @@
       return { removedCount: orphanIds.length, keptCount: allKeys.length - orphanIds.length, freedBytes };
     }
 
+    let _storedPdfCacheRef = null;
+    let _storedPdfCacheLen = -1;
+    let _storedPdfById = new Map();
+    let _storedPdfByName = new Map();
+    function _ensureStoredPdfLookupMaps() {
+      const list = Array.isArray(state.storedPdfs) ? state.storedPdfs : [];
+      if (list === _storedPdfCacheRef && list.length === _storedPdfCacheLen) return;
+      _storedPdfCacheRef = list;
+      _storedPdfCacheLen = list.length;
+      _storedPdfById = new Map();
+      _storedPdfByName = new Map();
+      for (const p of list) {
+        if (!p) continue;
+        if (p.id && !_storedPdfById.has(p.id)) _storedPdfById.set(p.id, p);
+        const nm = String(p.name || '').trim();
+        if (nm) {
+          let arr = _storedPdfByName.get(nm);
+          if (!arr) { arr = []; _storedPdfByName.set(nm, arr); }
+          arr.push(p);
+        }
+      }
+    }
     function getStoredPdfRecordForQuestion(q, role = 'solutions') {
+      _ensureStoredPdfLookupMaps();
       const idField = role === 'questions' ? q?.sourcePdfId : q?.solutionPdfId;
       if (idField) {
-        const exact = state.storedPdfs.find((p) => p.id === idField);
+        const exact = _storedPdfById.get(idField);
         if (exact) return exact;
       }
       // v3.3.44: For inline-solution PDFs (e.g. Chemistry Consolidates) where no separate solutionPdfId was linked,
       // fall back to the question's own sourcePdfId instead of grabbing an unrelated Solutions PDF!
       if (role === 'solutions' && q?.sourcePdfId) {
-        const inlineSrc = state.storedPdfs.find((p) => p.id === q.sourcePdfId);
+        const inlineSrc = _storedPdfById.get(q.sourcePdfId);
         if (inlineSrc) return inlineSrc;
       }
       const srcName = String(q?.sourcePdfName || q?.sourcePdf || '').trim();
       if (srcName) {
-        const exactNameMatches = state.storedPdfs.filter((p) => p && String(p.name || '').trim() === srcName);
-        if (exactNameMatches.length > 0) {
+        const exactNameMatches = _storedPdfByName.get(srcName);
+        if (exactNameMatches && exactNameMatches.length > 0) {
           return exactNameMatches.find((p) => p.role === role) || exactNameMatches[0];
         }
       }

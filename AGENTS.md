@@ -123,3 +123,4 @@ node tests/run_tests.mjs
 3. **Never alter `profiles.json` schema** without confirming Test #1 passes.
 4. **Execute Phase 0 (splitting `index.html` into `src/` modules + `scripts/build.mjs`) FIRST**, verify `node tests/run_tests.mjs` passes 100%, commit cleanly, and then execute Phases 1–4 one phase / feature commit at a time.
 5. **Always bump version in lockstep** (`index.html` all places + `sw.js` + `tests/run_tests.mjs`) and paste the test pass count after every commit.
+6. **Always push after every change:** After every verified addition or fix (passing `node scripts/build.mjs --check` and `node tests/run_tests.mjs`), immediately commit (keeping local-only untracked files like `GITHUB_ABOUT.md` unstaged) and push to `origin main` so Vercel deploys automatically.

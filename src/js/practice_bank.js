@@ -180,8 +180,10 @@
 
     function buildFolderBreadcrumbs(folderId) {
       const chain = [];
+      const seen = new Set();
       let cur = state.folders.find((f) => f.id === folderId);
-      while (cur) {
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
         chain.unshift(cur);
         cur = cur.parentId ? state.folders.find((f) => f.id === cur.parentId) : null;
       }
@@ -889,7 +891,6 @@
         }));
         bindFolderTestBarActions(container);
         bindSortFilterBar(container, 'bank', renderBank);
-        if (window.lucide) lucide.createIcons();
         return;
       }
 
@@ -1259,7 +1260,19 @@
         return allSort === 'desc' ? -cmp : cmp;
       });
       state.bankLastVisibleIds = filtered.map((q) => q.id);
-      listEl.innerHTML = filtered.map((q) => renderQuestionBankCard(q, showKeys)).join('');
+      const PAGE_STEP = 60;
+      const limit = Math.max(PAGE_STEP, Number(state.bankAllRenderLimit) || PAGE_STEP);
+      const slice = filtered.slice(0, limit);
+      const remaining = Math.max(0, filtered.length - slice.length);
+      listEl.innerHTML = slice.map((q) => renderQuestionBankCard(q, showKeys)).join('') + (remaining > 0 ? `
+        <div class="col-span-full flex flex-wrap items-center justify-center gap-2 pt-3">
+          <button type="button" id="bank-all-load-more-btn" class="px-4 py-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-300 hover:border-blue-400 text-xs font-bold text-slate-700 hover:text-blue-700 shadow-2xs transition">Show ${Math.min(PAGE_STEP, remaining)} More (${slice.length} of ${filtered.length})</button>
+        </div>` : '');
+      document.getElementById('bank-all-load-more-btn')?.addEventListener('click', () => {
+        state.bankAllRenderLimit = limit + PAGE_STEP;
+        renderBankAllQuestions();
+        if (window.lucide) lucide.createIcons();
+      });
     }
 
     // ==================== FOLDER / BOOK MODAL HELPERS ====================

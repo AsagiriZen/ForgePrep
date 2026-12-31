@@ -921,14 +921,30 @@
 
     function findCrossBookPyqDuplicates(questions = (typeof state !== 'undefined' ? state.questions : [])) {
       const pool = (questions || []).filter((q) => q && !q.isTestOnly && !q.savedTestId && !q.sourceTestId);
-      // Pre-bucket by Subject + AnswerKey (or text prefix) to stay O(N) fast on 5,000+ Qs
+      // v3.3.57: Precompute normalized fields ONCE (O(N)) and sub-bucket strictly so 5,000+ Qs never freeze UI
+      const metaById = new Map();
       const buckets = new Map();
+      const addToBucket = (bk, item) => {
+        let arr = buckets.get(bk);
+        if (!arr) { arr = []; buckets.set(bk, arr); }
+        arr.push(item);
+      };
       for (const q of pool) {
         const subj = q.subject || 'General';
         const key = normalizeDupAnswerKey(q);
-        const bk = key ? `${subj}::${key}` : `${subj}::__nokey__`;
-        if (!buckets.has(bk)) buckets.set(bk, []);
-        buckets.get(bk).push(q);
+        const yrBase = extractDupPyqYearKey(q).slice(0, 4);
+        const chap = normalizeDupChapterName(q.topic);
+        const txtNorm = String(q.text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const txtKey = txtNorm.length >= 30 ? txtNorm.slice(0, 60) : '';
+        const src = getQuestionDistinctSourceBucket(q);
+        const hasHash = Boolean(q.pHash && q.pHash.length === 16);
+        const item = { q, id: q.id, subj, key, yrBase, chap, txtNorm, txtKey, src, hasHash };
+        metaById.set(q.id, item);
+
+        if (txtKey) addToBucket(`txt::${subj}::${txtKey}`, item);
+        if (key && yrBase) addToBucket(`ky::${subj}::${key}::${yrBase}`, item);
+        if (key && chap) addToBucket(`kc::${subj}::${key}::${chap}`, item);
+        if (key && hasHash) addToBucket(`kh::${subj}::${key}::${q.pHash.slice(0, 2)}`, item);
       }
 
       const parent = new Map();
@@ -944,19 +960,46 @@
         if (ra !== rb) parent.set(rb, ra);
       };
       const pairReasonMap = new Map();
+      const checkedPairs = new Set();
+      const MAX_BUCKET_SCAN = 120;
 
       for (const group of buckets.values()) {
         if (group.length < 2) continue;
-        for (let i = 0; i < group.length; i++) {
-          const qi = group[i];
-          if (!parent.has(qi.id)) parent.set(qi.id, qi.id);
-          for (let j = i + 1; j < group.length; j++) {
-            const qj = group[j];
-            if (!parent.has(qj.id)) parent.set(qj.id, qj.id);
-            const match = areQuestionsCrossBookDuplicates(qi, qj);
+        const limit = Math.min(group.length, MAX_BUCKET_SCAN);
+        for (let i = 0; i < limit; i++) {
+          const mi = group[i];
+          for (let j = i + 1; j < limit; j++) {
+            const mj = group[j];
+            if (mi.src === mj.src) continue;
+            const pairKey = mi.id < mj.id ? `${mi.id}|${mj.id}` : `${mj.id}|${mi.id}`;
+            if (checkedPairs.has(pairKey)) continue;
+            checkedPairs.add(pairKey);
+
+            const sameYear = Boolean(mi.yrBase && mj.yrBase && mi.yrBase === mj.yrBase);
+            const sameChap = Boolean(mi.chap && mj.chap && (mi.chap === mj.chap || mi.chap.includes(mj.chap) || mj.chap.includes(mi.chap)));
+            const hasHashes = mi.hasHash && mj.hasHash;
+            const pDist = hasHashes ? hammingDistanceHex64(mi.q.pHash, mj.q.pHash) : 999;
+            const sameText = mi.txtNorm.length >= 30 && mj.txtNorm.length >= 30 && mi.txtNorm.slice(0, 140) === mj.txtNorm.slice(0, 140);
+            if (hasHashes && pDist > 18 && !sameText) continue;
+
+            let match = null;
+            const reasons = [];
+            if (sameText) reasons.push('Text Match');
+            if (hasHashes && pDist <= 10) reasons.push(`Visual ${Math.round(((64 - pDist) / 64) * 100)}%`);
+            if (sameYear) reasons.push(`PYQ ${mi.yrBase}`);
+            if (sameChap) reasons.push('Same Chapter');
+            if (mi.key && mj.key && mi.key === mj.key) reasons.push(`Key ${mi.key}`);
+
+            if (sameText) match = { score: 100, reasons };
+            else if (hasHashes && pDist <= 6 && ((mi.key && mj.key && mi.key === mj.key) || sameChap)) match = { score: 95 - pDist, reasons };
+            else if (mi.key && mj.key && mi.key === mj.key && sameYear && sameChap && (!hasHashes || pDist <= 14)) match = { score: hasHashes ? (90 - pDist) : 78, reasons };
+            else if (hasHashes && pDist <= 10 && mi.key && mj.key && mi.key === mj.key && (sameYear || sameChap)) match = { score: 88 - pDist, reasons };
+
             if (match) {
-              union(qi.id, qj.id);
-              pairReasonMap.set(`${qi.id}|${qj.id}`, match);
+              if (!parent.has(mi.id)) parent.set(mi.id, mi.id);
+              if (!parent.has(mj.id)) parent.set(mj.id, mj.id);
+              union(mi.id, mj.id);
+              pairReasonMap.set(`${mi.id}|${mj.id}`, match);
             }
           }
         }

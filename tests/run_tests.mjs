@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.56 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.57 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.56</span>'), 'Sidebar version badge must be v3.3.56');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.56';"), 'CURRENT_APP_VERSION must be v3.3.56');
-  assert.ok(html.includes("appVersion: 'v3.3.56'"), 'appVersion fields must be v3.3.56');
-  assert.ok(html.includes('Using cached v3.3.56.'), 'Offline fallback toast must be v3.3.56');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.56';"), 'sw.js CACHE_NAME must match v3.3.56 in lockstep');
+  assert.ok(html.includes('>v3.3.57</span>'), 'Sidebar version badge must be v3.3.57');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.57';"), 'CURRENT_APP_VERSION must be v3.3.57');
+  assert.ok(html.includes("appVersion: 'v3.3.57'"), 'appVersion fields must be v3.3.57');
+  assert.ok(html.includes('Using cached v3.3.57.'), 'Offline fallback toast must be v3.3.57');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.57';"), 'sw.js CACHE_NAME must match v3.3.57 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1092,13 +1092,26 @@ test('v3.3.56 AI Solution Studio: Detailed + Shortcut block, two-tier Chem rende
   assert.ok(backup.includes('encryptedApiKeyVault') && p2p.includes('encryptedApiKeyVault'), 'Personal Backup & P2P Sync must allow only validated encryptedApiKeyVault');
 });
 
+test('v3.3.57 Anti-freeze fixes: O(1) PDF lookup, viewport-only lazy hydration, paginated All Qs, scoped MutationObserver, folder cycle guard & fast dup scan', () => {
+  const db = fs.readFileSync(path.join(ROOT, 'src/js/db.js'), 'utf8');
+  const bank = fs.readFileSync(path.join(ROOT, 'src/js/practice_bank.js'), 'utf8');
+  const cropper = fs.readFileSync(path.join(ROOT, 'src/js/v32_inline_cropper.js'), 'utf8');
+  const p4 = fs.readFileSync(path.join(ROOT, 'src/js/phase4_retention.js'), 'utf8');
+  assert.ok(db.includes('function _ensureStoredPdfLookupMaps()'), 'getStoredPdfRecordForQuestion must use O(1) Map lookup cache');
+  assert.ok(db.includes('new IntersectionObserver(') && db.includes('pendingVisible.splice(0, 24)'), 'Lazy image hydration must only fetch viewport-visible batches');
+  assert.ok(bank.includes('const seen = new Set();') && bank.includes('while (cur && !seen.has(cur.id))'), 'buildFolderBreadcrumbs must guard against circular parentId chains');
+  assert.ok(bank.includes('bank-all-load-more-btn') && bank.includes('const PAGE_STEP = 60;'), 'All Questions view must paginate instead of mounting thousands of cards at once');
+  assert.ok(cropper.includes("document.getElementById('practice-container'), document.getElementById('cbt-result-view')"), 'inlineCropObserver must observe only Practice & CBT Result roots');
+  assert.ok(p4.includes('const MAX_BUCKET_SCAN = 120;') && p4.includes('const metaById = new Map();'), 'findCrossBookPyqDuplicates must precompute fields and sub-bucket to prevent O(N^2) freezes');
+});
+
 async function runBehavioralChecks() {
   const name = 'v3.3.54 Behavioral check: computePdfFingerprint, getReferencedPdfIdsSet, strict PDF lookup & deleteSavedTestsByIds';
   try {
     const db = fs.readFileSync(path.join(ROOT, 'src/js/db.js'), 'utf8');
     const fpMatch = db.match(/function computePdfFingerprint\(bytesOrDataUrl\) \{[\s\S]*?\n    \}/);
     const refMatch = db.match(/function getReferencedPdfIdsSet\(\{ includeActiveSlots = true \} = \{\}\) \{[\s\S]*?\n    \}/);
-    const lookupMatch = db.match(/function getStoredPdfRecordForQuestion\(q, role = 'solutions'\) \{[\s\S]*?\n    \}/);
+    const lookupMatch = db.match(/let _storedPdfCacheRef[\s\S]*?function getStoredPdfRecordForQuestion\(q, role = 'solutions'\) \{[\s\S]*?\n    \}/);
     const delTestsMatch = db.match(/async function deleteSavedTestsByIds\(testIds\) \{[\s\S]*?\n    \}/);
     assert.ok(fpMatch && refMatch && lookupMatch && delTestsMatch, 'Helpers must be extractable for behavioral verification');
     const calls = { idbDeleted: [], idbPut: [], persisted: 0, flushed: 0, pruned: 0 };
