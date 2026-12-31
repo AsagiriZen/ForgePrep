@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.58 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.59 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.58</span>'), 'Sidebar version badge must be v3.3.58');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.58';"), 'CURRENT_APP_VERSION must be v3.3.58');
-  assert.ok(html.includes("appVersion: 'v3.3.58'"), 'appVersion fields must be v3.3.58');
-  assert.ok(html.includes('Using cached v3.3.58.'), 'Offline fallback toast must be v3.3.58');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.58';"), 'sw.js CACHE_NAME must match v3.3.58 in lockstep');
+  assert.ok(html.includes('>v3.3.59</span>'), 'Sidebar version badge must be v3.3.59');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.59';"), 'CURRENT_APP_VERSION must be v3.3.59');
+  assert.ok(html.includes("appVersion: 'v3.3.59'"), 'appVersion fields must be v3.3.59');
+  assert.ok(html.includes('Using cached v3.3.59.'), 'Offline fallback toast must be v3.3.59');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.59';"), 'sw.js CACHE_NAME must match v3.3.59 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1128,6 +1128,50 @@ test('v3.3.58 SVG/chem extraction, spaced solution formatting, Check Answer with
   // SS-4: Inline multi-key pool UI directly inside Settings card
   assert.ok(modals.includes('<textarea id="settings-api-key-input"') && modals.includes('id="settings-api-keys-list"') && modals.includes('id="settings-ai-workers-slider"'), 'Settings modal must expose inline multi-key paste box, key pool list, and parallel workers slider');
   assert.ok(settingsJs.includes('window.syncSettingsApiKeyUI = syncSettingsApiKeyUI;') && !modals.includes('Manage Gemini API Key Pool ('), 'Settings must manage multi-key pool directly in the top card instead of a buried bottom button');
+});
+
+test('v3.3.59 Behavioral check: corrupted JSON LaTeX escapes, \\xrightarrow, H_2\\O & broken $$ / $| delimiters', () => {
+  const aiVision = fs.readFileSync(path.join(ROOT, 'src/js/ai_vision.js'), 'utf8');
+  const sc = fs.readFileSync(path.join(ROOT, 'src/js/v32_scorecard.js'), 'utf8');
+
+  // 1. Test repairRawJsonLatexEscapes + parseJsonObjectResilient
+  const repairMatch = aiVision.match(/function repairRawJsonLatexEscapes\(rawJson\) \{[\s\S]*?\n    \}/);
+  const parseMatch = aiVision.match(/function parseJsonObjectResilient\(rawText\) \{[\s\S]*?\n    \}/);
+  assert.ok(repairMatch && parseMatch, 'JSON repair helpers must exist');
+  const jSandbox = { String, JSON, Array, Object };
+  vm.runInNewContext(`${repairMatch[0]}\n${parseMatch[0]}`, jSandbox);
+  const badJson = '{"solution": "Elimination gives $\\text{CH}_2=\\text{CH}_2$ and $\\frac{1}{2}$ with $\\theta$ and $\\xrightarrow{\\Delta}$."}';
+  const parsed = jSandbox.parseJsonObjectResilient(badJson);
+  assert.ok(parsed.solution.includes('\\text{CH}_2'), 'JSON repair must preserve \\text{CH}_2 instead of eating \\t');
+  assert.ok(parsed.solution.includes('\\frac{1}{2}'), 'JSON repair must preserve \\frac instead of eating \\f');
+  assert.ok(parsed.solution.includes('\\theta'), 'JSON repair must preserve \\theta instead of eating \\t');
+
+  // 2. Test formatSolutionHtml on BOTH exact screenshot failure cases
+  const blockMatch = sc.match(/function repairCorruptedLatex\(str\) \{[\s\S]*?window\.formatSolutionHtml = function formatSolutionHtml[\s\S]*?\n      \};/);
+  assert.ok(blockMatch, 'formatSolutionHtml pipeline must be extractable');
+  const fSandbox = {
+    window: {},
+    String, Boolean, Number, Array, Object, RegExp,
+    escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  };
+  vm.runInNewContext(blockMatch[0], fSandbox);
+
+  // Screenshot 1: eaten \t in ext{CH}_2, \xrightarrow{\Delta}, and H_2\O
+  const s1 = 'Elimination yields **ethene** ($\text{CH}_2= \text{CH}_2$) and (ext{CH}_2= ext{CHCH}_2).\n\n$$R-N^+(CH_3) + OH^- \\xrightarrow{\\Delta} CH_2=CH_2 + H_2\\O$$';
+  const h1 = fSandbox.window.formatSolutionHtml(s1);
+  assert.ok(!h1.includes('ext{CH}'), `Must repair ext{CH} leak, got: ${h1}`);
+  assert.ok(!h1.includes('\\xrightarrow'), `Must render \\xrightarrow arrow, got: ${h1}`);
+  assert.ok(h1.includes('ef-tex-xarrow') && h1.includes('Δ'), 'Must render styled reaction arrow with Δ above');
+  assert.ok(!h1.includes('H<sub>2</sub>\\O') && h1.includes('H<sub>2</sub>O'), `Must clean H_2\\O typo, got: ${h1}`);
+
+  // Screenshot 2: "$|" closing typo after $$ must NOT invert subsequent equations or emit empty boxes
+  const s2 = 'Dividing the two equations gives:\n\n$$\\tan\\theta = \\frac{qE}{mg} $| **Step 4 — Calculation:** Substitute the given numerical values:\n\n$$\\tan\\theta = \\frac{(5 \\times 10^{-6}\\text{ C})(2000\\text{ V/m})}{(2 \\times 10^{-3}\\text{ kg})(10\\text{ m/s}^2)}$$\n\n$$\\tan\\theta = \\frac{10^{-2}}{2 \\times 10^{-2}} = 0.5$$\n\n$$\\theta = \\tan^{-1}(0.5)$$';
+  const h2 = fSandbox.window.formatSolutionHtml(s2);
+  assert.ok(!h2.includes('$|'), `Must not leak $|, got: ${h2}`);
+  assert.ok(!h2.includes('\\frac{'), `Must render all fractions instead of leaking raw \\frac, got: ${h2}`);
+  assert.ok(!h2.includes('\\tan\\theta'), `Must render all \\tan\\theta expressions, got: ${h2}`);
+  assert.ok(!/<div class="ef-sol-eq">\s*<\/div>/.test(h2), 'Must never render empty equation boxes');
+  assert.ok((h2.match(/class="ef-sol-eq"/g) || []).length === 4, `Expected exactly 4 equation boxes, got ${(h2.match(/class="ef-sol-eq"/g) || []).length}`);
 });
 
 async function runBehavioralChecks() {

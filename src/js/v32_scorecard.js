@@ -569,20 +569,38 @@
       // =====================================================================
       // 11. OFFLINE LATEX + MARKDOWN SOLUTION FORMATTER (XSS-Safe, Zero-CDN)
       // =====================================================================
+      // Repair LaTeX commands damaged by unescaped JSON strings in ALREADY-SAVED solutions
+      function repairCorruptedLatex(str) {
+        let s = String(str || '');
+        // Restore eaten control-character escapes (\t, \f, \r, \b, \n) before known LaTeX command stems
+        s = s
+          .replace(/\t(?=ext\{|heta\b|imes\b|o\b|an\b|au\b|riangle\b|herefore\b)/g, '\\t')
+          .replace(/\f(?=rac\b|orall\b)/g, '\\f')
+          .replace(/\r(?=ightarrow\b|ightleftharpoons\b|ight\b|ho\b|angle\b)/g, '\\r')
+          .replace(/\x08(?=eta\b|ar\{|ecause\b|inom\b|oxed\b|egin\b)/g, '\\b')
+          .replace(/\n(?=eq\b|abla\b|otin\b|u\b|eg\b)/g, '\\n');
+        // Also fix bare "ext{...}" left behind when a tab collapsed to whitespace (e.g. "(ext{CH}_2= ext{CH}_2)")
+        s = s.replace(/(^|[\s(=+\-,\[\]{;:])ext\s*\{([^{}]*)\}/g, '$1\\text{$2}');
+        return s;
+      }
+
       function renderLatexFragment(tex) {
-        let s = String(tex || '').trim();
+        let s = repairCorruptedLatex(String(tex || '').trim());
         const symMap = {
           '\\implies': '⇒', '\\Rightarrow': '⇒', '\\iff': '⇔', '\\Leftrightarrow': '⇔',
-          '\\to': '→', '\\rightarrow': '→', '\\leftarrow': '←', '\\leftrightarrow': '↔',
+          '\\Leftarrow': '⇐', '\\to': '→', '\\rightarrow': '→', '\\leftarrow': '←', '\\leftrightarrow': '↔',
+          '\\rightleftharpoons': '⇌', '\\leftharpoons': '⇌',
           '\\neq': '≠', '\\ne': '≠', '\\le': '≤', '\\leq': '≤', '\\ge': '≥', '\\geq': '≥',
           '\\approx': '≈', '\\equiv': '≡', '\\propto': '∝', '\\sim': '∼',
           '\\pm': '±', '\\mp': '∓',
           '\\times': '×', '\\cdot': '·', '\\div': '÷', '\\infty': '∞',
-          '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\delta': 'δ', '\\Delta': 'Δ',
+          '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\Gamma': 'Γ',
+          '\\delta': 'δ', '\\Delta': 'Δ',
           '\\varepsilon': 'ε', '\\epsilon': 'ε', '\\theta': 'θ', '\\Theta': 'Θ',
-          '\\lambda': 'λ', '\\Lambda': 'Λ', '\\mu': 'μ', '\\nu': 'ν', '\\pi': 'π',
+          '\\lambda': 'λ', '\\Lambda': 'Λ', '\\mu': 'μ', '\\nu': 'ν', '\\pi': 'π', '\\Pi': 'Π',
           '\\rho': 'ρ', '\\sigma': 'σ', '\\Sigma': 'Σ', '\\tau': 'τ',
-          '\\phi': 'φ', '\\Phi': 'Φ', '\\psi': 'ψ', '\\omega': 'ω', '\\Omega': 'Ω',
+          '\\phi': 'φ', '\\Phi': 'Φ', '\\psi': 'ψ', '\\Psi': 'Ψ',
+          '\\omega': 'ω', '\\Omega': 'Ω',
           '\\partial': '∂', '\\nabla': '∇', '\\sum': '∑', '\\int': '∫',
           '\\parallel': '∥', '\\perp': '⊥', '\\angle': '∠', '\\triangle': '△',
           '\\in': '∈', '\\notin': '∉', '\\subset': '⊂', '\\subseteq': '⊆',
@@ -595,12 +613,23 @@
         s = s.replace(/\\left\s*([(\[{|.])/g, (_, ch) => ch === '.' ? '' : ch)
              .replace(/\\right\s*([)\]}|.])/g, (_, ch) => ch === '.' ? '' : ch);
         s = s.replace(/\\([{}])/g, '$1');
+        // Extensible chemistry/math arrows: \xrightarrow[below]{above}, \xleftarrow, \xrightleftharpoons
+        const buildExtArrow = (kind, top, bot) => {
+          const arrowChar = kind === 'xleftarrow' ? '←' : (kind === 'xrightleftharpoons' ? '⇌' : '→');
+          const topHtml = top ? `<span class="ef-tex-xtop">${top}</span>` : '';
+          const botHtml = bot ? `<span class="ef-tex-xbot">${bot}</span>` : '';
+          return `<span class="ef-tex-xarrow">${topHtml}<span class="ef-tex-xline">${arrowChar}</span>${botHtml}</span>`;
+        };
+        s = s.replace(/\\(xrightarrow|xleftarrow|xrightleftharpoons)\s*(?:\[([^\]]*)\])?\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g, (_, kind, bot, top) => buildExtArrow(kind, top, bot));
+        s = s.replace(/\\overset\s*\{([^{}]*)\}\s*\{\\(?:to|rightarrow|longrightarrow)\}/g, (_, top) => buildExtArrow('xrightarrow', top, ''));
+        s = s.replace(/\\underset\s*\{([^{}]*)\}\s*\{\\(?:to|rightarrow|longrightarrow)\}/g, (_, bot) => buildExtArrow('xrightarrow', '', bot));
+        s = s.replace(/\\longrightarrow/g, '→').replace(/\\longleftarrow/g, '←').replace(/\\longleftrightarrow/g, '↔');
         // Vector & hat accents
         s = s.replace(/\\(?:vec|overrightarrow)\s*\{([^{}]+)\}/g, '<span class="ef-tex-vec">$1</span>');
         s = s.replace(/\\hat\s*\{([^{}]+)\}/g, '<span class="ef-tex-hat">$1</span>');
         s = s.replace(/\\hat\s*([A-Za-z])/g, '<span class="ef-tex-hat">$1</span>');
         s = s.replace(/\\(?:bar|overline)\s*\{([^{}]+)\}/g, '<span class="ef-tex-bar">$1</span>');
-        s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mathbb)\s*\{([^{}]*)\}/g, '$1');
+        s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mathbb|ce)\s*\{([^{}]*)\}/g, '<span class="ef-tex-rm">$1</span>');
         // Stacked fractions (supports nested braces inside num/den)
         for (let pass = 0; pass < 3; pass++) {
           const next = s.replace(/\\d?frac\s*\{((?:[^{}]|\{[^{}]*\})+)\}\s*\{((?:[^{}]|\{[^{}]*\})+)\}/g, (_, num, den) => (
@@ -610,14 +639,87 @@
           s = next;
         }
         s = s.replace(/\\sqrt\s*\{((?:[^{}]|\{[^{}]*\})+)\}/g, '<span class="ef-tex-sqrt">√<span class="ef-tex-rad">$1</span></span>');
-        s = s.replace(/\\(log|ln|sin|cos|tan|sec|csc|cot|lim|max|min|det|exp)\b/g, '<span class="not-italic font-sans font-medium">$1</span>');
+        s = s.replace(/\\(log|ln|sin|cos|tan|sec|csc|cot|lim|max|min|det|exp)\b/g, '<span class="ef-tex-rm">$1</span>');
         for (const [k, v] of Object.entries(symMap)) {
           s = s.split(k).join(v);
         }
+        // Clean stray escaped spaces or accidental backslashes before single letters (e.g. H_2\O -> H_2O)
+        s = s.replace(/\\\s+/g, ' ');
+        s = s.replace(/\\([A-Za-z])(?![A-Za-z])/g, '$1');
         s = s.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
         s = s.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
         s = s.replace(/\s*,\s*/g, ', ');
         return `<span class="ef-tex-math">${s}</span>`;
+      }
+
+      // Normalize malformed display/inline math delimiters emitted by AI (e.g. "$|" typo, \[...\], \(...\))
+      function normalizeMathDelimiters(raw) {
+        let s = repairCorruptedLatex(raw);
+        s = s.replace(/\\\[([\s\S]+?)\\\]/g, '$$$$$1$$$$');
+        s = s.replace(/\\\(([^\n]+?)\\\)/g, '$$$1$$');
+        // Repair common Gemini closing typo "$|" on display math lines (e.g. "$$ tan\theta = ... $|")
+        s = s.replace(/(\$\$[^\n$]+?)\$\|/g, '$1$$$$');
+        // Also repair standalone "$|" closing inline math
+        s = s.replace(/\$\|/g, '$');
+        // Repair display math opened with $$ and mistakenly closed with single $ on the same line
+        s = s.replace(/(^|\n)([ \t]*)\$\$([^\n$]+?)\$(?!\$)/g, '$1$2$$$$$3$$$$');
+        return s;
+      }
+
+      // Safe display math extractor: never lets an unclosed $$ swallow subsequent steps or emit empty boxes
+      function extractDisplayMathSafely(safeStr, pushToken, inlineOnly) {
+        let out = '';
+        let pos = 0;
+        const n = safeStr.length;
+        while (pos < n) {
+          const openIdx = safeStr.indexOf('$$', pos);
+          if (openIdx === -1) {
+            out += safeStr.slice(pos);
+            break;
+          }
+          out += safeStr.slice(pos, openIdx);
+          const closeIdx = safeStr.indexOf('$$', openIdx + 2);
+          if (closeIdx === -1) {
+            // Dangling $$: if the remainder of this line has math, render it; otherwise drop the stray $$
+            const nlIdx = safeStr.indexOf('\n', openIdx + 2);
+            const lineEnd = nlIdx === -1 ? n : nlIdx;
+            const tail = safeStr.slice(openIdx + 2, lineEnd).trim();
+            if (tail && /[=\\^_]|\\[a-z]+/i.test(tail)) {
+              const id = pushToken(`<div class="ef-sol-eq">${renderLatexFragment(tail)}</div>`);
+              out += inlineOnly ? id : `\n\n${id}\n\n`;
+              pos = lineEnd;
+            } else {
+              pos = openIdx + 2;
+            }
+            continue;
+          }
+          const inner = safeStr.slice(openIdx + 2, closeIdx);
+          const trimmed = inner.trim();
+          // Drop empty $$ $$ blocks so no blank boxes ever appear
+          if (!trimmed) {
+            pos = closeIdx + 2;
+            continue;
+          }
+          // Guard: if the matched span swallowed markdown step headers or multi-paragraph prose,
+          // treat the opening $$ as unclosed so subsequent valid $$...$$ pairs never invert!
+          const looksCorruptedSpan = /\*\*(?:Step|Method|Case|Hence|Final)/i.test(inner) ||
+            /\n{2,}\s*[A-Za-z][A-Za-z ,'-]{10,}:/.test(inner);
+          if (looksCorruptedSpan) {
+            const nlIdx = safeStr.indexOf('\n', openIdx + 2);
+            const lineEnd = (nlIdx !== -1 && nlIdx < closeIdx) ? nlIdx : closeIdx;
+            const firstLine = safeStr.slice(openIdx + 2, lineEnd).trim();
+            if (firstLine && !/\*\*Step/i.test(firstLine)) {
+              const id = pushToken(`<div class="ef-sol-eq">${renderLatexFragment(firstLine)}</div>`);
+              out += inlineOnly ? id : `\n\n${id}\n\n`;
+            }
+            pos = lineEnd;
+            continue;
+          }
+          const id = pushToken(`<div class="ef-sol-eq">${renderLatexFragment(trimmed)}</div>`);
+          out += inlineOnly ? id : `\n\n${id}\n\n`;
+          pos = closeIdx + 2;
+        }
+        return out;
       }
 
       // Gently split cluttered single-paragraph AI solutions into clean readable steps (outside tokens)
@@ -629,23 +731,38 @@
 
       window.formatSolutionHtml = function formatSolutionHtml(raw, opts = {}) {
         const inlineOnly = Boolean(opts && opts.inline);
-        const rawStr = String(raw || '');
+        const rawStr = normalizeMathDelimiters(String(raw || ''));
         const visExtracted = (typeof window.efExtractVisualBlocks === 'function')
           ? window.efExtractVisualBlocks(rawStr)
           : { text: rawStr, blocks: [] };
         let safe = typeof escapeHtml === 'function' ? escapeHtml(visExtracted.text) : visExtracted.text;
-        // Extract $$...$$ and $...$ math segments first so markdown bold / paragraph splitting never touches math
+        // Extract $$...$$ display math safely FIRST so markdown bold / paragraph splitting never touches math
         const mathTokens = [];
-        safe = safe.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => {
+        const pushBlkToken = (html) => {
           const id = `@@MATH_BLK_${mathTokens.length}@@`;
-          mathTokens.push(`<div class="ef-sol-eq">${renderLatexFragment(inner)}</div>`);
-          return inlineOnly ? id : `\n\n${id}\n\n`;
-        });
+          mathTokens.push(html);
+          return id;
+        };
+        safe = extractDisplayMathSafely(safe, pushBlkToken, inlineOnly);
         safe = safe.replace(/\$([^$\n]+?)\$/g, (_, inner) => {
           const id = `@@MATH_INL_${mathTokens.length}@@`;
           mathTokens.push(renderLatexFragment(inner));
           return id;
         });
+        // Rescue any orphaned standalone raw LaTeX equation lines (e.g. "\tan\theta = \frac{...}{...}" left outside $$)
+        if (!inlineOnly) {
+          safe = safe.split('\n').map((line) => {
+            const tr = line.trim();
+            if (!tr || tr.includes('@@MATH_') || tr.includes('@@EF_VIS_')) return line;
+            if (/\\(?:frac|dfrac|xrightarrow|xleftarrow|xrightleftharpoons|sqrt|int|sum)\s*\{/.test(tr) && !/\*\*/.test(tr) && !/^[A-Za-z]+\s+[a-z]+\s+[a-z]+/.test(tr)) {
+              const id = pushBlkToken(`<div class="ef-sol-eq">${renderLatexFragment(tr)}</div>`);
+              return `\n${id}\n`;
+            }
+            return line;
+          }).join('\n');
+        }
+        // Clean any stray \text{...} / \mathrm{...} / \ce{...} left outside math delimiters
+        safe = safe.replace(/\\(?:text|mathrm|ce)\s*\{([^{}]*)\}/g, '$1');
         // Markdown bold & inline code
         safe = safe.replace(/\*\*([^*\n]+?)\*\*/g, '<strong class="font-bold text-slate-900">$1</strong>');
         safe = safe.replace(/`([^`\n]+?)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-100 text-[0.9em] font-mono">$1</code>');

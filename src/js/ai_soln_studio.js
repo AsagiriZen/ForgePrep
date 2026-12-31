@@ -1115,7 +1115,8 @@ Return ONLY valid JSON with these exact keys:
   * Separate every step and paragraph with a blank line (\\n\\n).
   * Use short, crisp sentences (1-2 lines per paragraph).
   * Label major stages like **Step 1 — Setup:**, **Step 2 — Apply Law:**, **Step 3 — Solve:**.
-  * Put EVERY important equation or algebraic derivation line on its own display math block using $$...$$ surrounded by blank lines. Use inline $...$ only for small symbols inside prose.
+  * Put EVERY important equation or algebraic derivation line on its own display math block using $$...$$ surrounded by blank lines (ALWAYS close $$ with $$, never $| or single $). Use inline $...$ only for small symbols inside prose.
+  * IMPORTANT JSON ESCAPING: ALWAYS double-escape LaTeX backslashes inside JSON strings (e.g. "\\\\frac", "\\\\text", "\\\\theta", "\\\\times", "\\\\xrightarrow", "\\\\rightarrow", "\\\\beta"). Never emit typos like H_2\\O.
   * End with a clear final line: **Hence, the correct option is (X).** (or final numerical value).
   * ${visualGuide}
 - "shortcut": A dedicated fast exam-hall shortcut/trick (dimensional analysis, option elimination, limiting case, symmetry, or rapid memory rule). Use clean spacing and $$...$$ if showing a formula. If no reliable shortcut truly exists, explicitly write: "No reliable shortcut — stick to the standard method."

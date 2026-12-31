@@ -453,6 +453,39 @@
       border-top: 1.25px solid currentColor;
       padding-top: 0.02em;
     }
+    .ef-tex-rm {
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      font-style: normal;
+      font-weight: 500;
+    }
+    .ef-tex-xarrow {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      vertical-align: middle;
+      margin: 0 0.35rem;
+      line-height: 1.05;
+      min-width: 2.2rem;
+    }
+    .ef-tex-xtop {
+      font-size: 0.72em;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      margin-bottom: -0.18em;
+      white-space: nowrap;
+    }
+    .ef-tex-xline {
+      font-size: 1.25em;
+      line-height: 0.85;
+      letter-spacing: -0.05em;
+    }
+    .ef-tex-xbot {
+      font-size: 0.7em;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      margin-top: -0.1em;
+      white-space: nowrap;
+      opacity: 0.85;
+    }
     .ef-tex-sqrt {
       display: inline-flex;
       align-items: baseline;

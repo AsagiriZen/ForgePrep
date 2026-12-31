@@ -286,23 +286,48 @@
       return parts.filter((p) => typeof p.text === 'string').map((p) => p.text).join('').trim();
     }
 
+    // Repair single-escaped LaTeX commands inside raw JSON strings before JSON.parse
+    // (prevents JSON.parse from eating \t in \text/\theta/\times, \f in \frac, \r in \rightarrow, \b in \beta, \n in \neq,
+    //  or throwing SyntaxError on \xrightarrow, \Delta, \sqrt, \cdot, \left, \vec, etc.)
+    function repairRawJsonLatexEscapes(rawJson) {
+      let s = String(rawJson || '');
+      // 1. Escape single-backslash LaTeX commands that collide with valid JSON escapes (\t, \f, \r, \b, \n)
+      s = s.replace(/(?<!\\)\\(t(?=ext\{|heta\b|imes\b|o\b|an\b|au\b|riangle\b|herefore\b)|f(?=rac\b|orall\b)|r(?=ightarrow\b|ightleftharpoons\b|ight\b|ho\b|angle\b)|b(?=eta\b|ar\{|ecause\b|inom\b|oxed\b|egin\b)|n(?=eq\b|abla\b|otin\b|u\b|eg\b))/g, '\\\\$1');
+      // 2. Escape invalid single JSON escapes (e.g. \x in \xrightarrow, \D in \Delta, \O in H_2\O, \s in \sqrt, \l in \left)
+      //    while leaving valid JSON escapes \", \\, \/, \b, \f, \n, \r, \t, \uXXXX untouched.
+      s = s.replace(/(^|[^\\])((?:\\\\)*)\\([^"\\/bfnrtu])/g, '$1$2\\\\$3');
+      return s;
+    }
+
     function parseJsonObjectResilient(rawText) {
       const cleaned = String(rawText || '{}').replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-      try {
-        const parsed = JSON.parse(cleaned);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-        if (Array.isArray(parsed) && parsed[0] && typeof parsed[0] === 'object') return parsed[0];
-      } catch {}
+      const candidates = [repairRawJsonLatexEscapes(cleaned), cleaned];
+      for (const cand of candidates) {
+        try {
+          const parsed = JSON.parse(cand);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+          if (Array.isArray(parsed) && parsed[0] && typeof parsed[0] === 'object') return parsed[0];
+        } catch {}
+      }
       const start = cleaned.indexOf('{');
       const end = cleaned.lastIndexOf('}');
       if (start !== -1 && end > start) {
-        try { return JSON.parse(cleaned.slice(start, end + 1)); } catch {}
+        const sliced = cleaned.slice(start, end + 1);
+        for (const cand of [repairRawJsonLatexEscapes(sliced), sliced]) {
+          try { return JSON.parse(cand); } catch {}
+        }
       }
       // Fallback regex rescue for truncated JSON {"correctAnswer":"...", "solution":"..."}
       const solM = cleaned.match(/"solution"\s*:\s*"((?:[^"\\]|\\.)*)/);
       const ansM = cleaned.match(/"correctAnswer"\s*:\s*"([^"]*)"/);
       if (solM) {
-        let solStr = solM[1].replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+        const repaired = repairRawJsonLatexEscapes(solM[1]);
+        let solStr = '';
+        try {
+          solStr = JSON.parse(`"${repaired}"`);
+        } catch {
+          solStr = repaired.replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+        }
         return { correctAnswer: ansM ? ansM[1] : '', solution: solStr };
       }
       return {};
