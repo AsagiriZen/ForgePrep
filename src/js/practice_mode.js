@@ -400,7 +400,7 @@
       } catch {}
     }
 
-    function loadPracticeQuestion() {
+    function loadPracticeQuestion(loadOpts = {}) {
       saveActivePracticeSessionState();
       clearInterval(state.practiceTimerId);
       state.practiceSelected = '';
@@ -416,12 +416,28 @@
         return;
       }
 
-      const q = state.practiceList[state.practiceIndex];
-      if (q && (q._isLightStub || (!q.imageDataUrl && !q._missingImageInDb && !String(q.text || '').trim()))) {
+      // v3.3.61: Always re-sync from live O(1) map so practiceList never holds a detached stale stub
+      let q = state.practiceList[state.practiceIndex];
+      if (q?.id && typeof getQuestionByIdFast === 'function') {
+        const liveQ = getQuestionByIdFast(q.id);
+        if (liveQ && liveQ !== q) {
+          q = liveQ;
+          state.practiceList[state.practiceIndex] = liveQ;
+        }
+      }
+      if (!loadOpts?.skipHydrateRetry && q && (q._isLightStub || (!q.imageDataUrl && !q._missingImageInDb && !String(q.text || '').trim()))) {
         const prefetch = [q.id, state.practiceList[state.practiceIndex + 1]?.id, state.practiceList[state.practiceIndex + 2]?.id].filter(Boolean);
         container.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500 animate-pulse">Loading question...</div>`;
         hydrateQuestionsBatch(prefetch).then(() => {
-          if (state.practiceList[state.practiceIndex]?.id === q.id) loadPracticeQuestion();
+          if (state.practiceList[state.practiceIndex]?.id === q.id) {
+            const refreshed = (typeof getQuestionByIdFast === 'function') ? getQuestionByIdFast(q.id) : null;
+            if (refreshed) state.practiceList[state.practiceIndex] = refreshed;
+            loadPracticeQuestion({ skipHydrateRetry: true });
+          }
+        }).catch(() => {
+          if (state.practiceList[state.practiceIndex]?.id === q.id) {
+            loadPracticeQuestion({ skipHydrateRetry: true });
+          }
         });
         return;
       }

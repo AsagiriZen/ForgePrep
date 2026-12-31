@@ -1679,7 +1679,7 @@
           <div class="sidebar-label leading-tight truncate">
             <div class="flex items-center gap-1.5">
               <span class="font-black text-slate-900 text-[17px] tracking-tight leading-none">ForgePrep</span>
-              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.60</span>
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.61</span>
             </div>
             <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 mt-0.5 block">PDF2CBT Studio</span>
           </div>
@@ -14720,7 +14720,7 @@
           return;
         }
         const clientPayloadStr = JSON.stringify({
-          appVersion: 'v3.3.60',
+          appVersion: 'v3.3.61',
           issueType: issueMeta.issueType,
           affectedQuestions: issueMeta.affectedQuestions,
           userNote: issueMeta.userNote,
@@ -26477,7 +26477,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
       } catch {}
     }
 
-    function loadPracticeQuestion() {
+    function loadPracticeQuestion(loadOpts = {}) {
       saveActivePracticeSessionState();
       clearInterval(state.practiceTimerId);
       state.practiceSelected = '';
@@ -26493,12 +26493,28 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         return;
       }
 
-      const q = state.practiceList[state.practiceIndex];
-      if (q && (q._isLightStub || (!q.imageDataUrl && !q._missingImageInDb && !String(q.text || '').trim()))) {
+      // v3.3.61: Always re-sync from live O(1) map so practiceList never holds a detached stale stub
+      let q = state.practiceList[state.practiceIndex];
+      if (q?.id && typeof getQuestionByIdFast === 'function') {
+        const liveQ = getQuestionByIdFast(q.id);
+        if (liveQ && liveQ !== q) {
+          q = liveQ;
+          state.practiceList[state.practiceIndex] = liveQ;
+        }
+      }
+      if (!loadOpts?.skipHydrateRetry && q && (q._isLightStub || (!q.imageDataUrl && !q._missingImageInDb && !String(q.text || '').trim()))) {
         const prefetch = [q.id, state.practiceList[state.practiceIndex + 1]?.id, state.practiceList[state.practiceIndex + 2]?.id].filter(Boolean);
         container.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-500 animate-pulse">Loading question...</div>`;
         hydrateQuestionsBatch(prefetch).then(() => {
-          if (state.practiceList[state.practiceIndex]?.id === q.id) loadPracticeQuestion();
+          if (state.practiceList[state.practiceIndex]?.id === q.id) {
+            const refreshed = (typeof getQuestionByIdFast === 'function') ? getQuestionByIdFast(q.id) : null;
+            if (refreshed) state.practiceList[state.practiceIndex] = refreshed;
+            loadPracticeQuestion({ skipHydrateRetry: true });
+          }
+        }).catch(() => {
+          if (state.practiceList[state.practiceIndex]?.id === q.id) {
+            loadPracticeQuestion({ skipHydrateRetry: true });
+          }
         });
         return;
       }
@@ -35677,7 +35693,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         const base = storageMode === 'indexeddb' ? 'IndexedDB Active' : 'Local Storage';
         el.textContent = navigator.onLine ? base : `${base} (Offline)`;
       };
-      const CURRENT_APP_VERSION = 'v3.3.60';
+      const CURRENT_APP_VERSION = 'v3.3.61';
       let _updateCheckInFlight = false;
       const checkForAppUpdate = async (silent = true) => {
         if (!navigator.onLine || _updateCheckInFlight) return;
@@ -44099,7 +44115,7 @@ Return an entry for EVERY item in the batch.`;
           await loadJsonLayoutProfiles();
           if (typeof showToast === 'function') showToast('Checked for updates & refreshed offline shell + JSON profiles!', 'success');
         } catch {
-          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.60.', 'info');
+          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.61.', 'info');
         }
       }
 
@@ -44483,7 +44499,7 @@ Return an entry for EVERY item in the batch.`;
         const safePack = {
           format: 'forgeprep-test-pack',
           schemaVersion: 1,
-          appVersion: 'v3.3.60',
+          appVersion: 'v3.3.61',
           exportedAt: new Date().toISOString(),
           title: title || 'ForgePrep Test Pack',
           questions: qs.map((q) => {

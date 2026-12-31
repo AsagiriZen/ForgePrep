@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.60 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.61 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.60</span>'), 'Sidebar version badge must be v3.3.60');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.60';"), 'CURRENT_APP_VERSION must be v3.3.60');
-  assert.ok(html.includes("appVersion: 'v3.3.60'"), 'appVersion fields must be v3.3.60');
-  assert.ok(html.includes('Using cached v3.3.60.'), 'Offline fallback toast must be v3.3.60');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.60';"), 'sw.js CACHE_NAME must match v3.3.60 in lockstep');
+  assert.ok(html.includes('>v3.3.61</span>'), 'Sidebar version badge must be v3.3.61');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.61';"), 'CURRENT_APP_VERSION must be v3.3.61');
+  assert.ok(html.includes("appVersion: 'v3.3.61'"), 'appVersion fields must be v3.3.61');
+  assert.ok(html.includes('Using cached v3.3.61.'), 'Offline fallback toast must be v3.3.61');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.61';"), 'sw.js CACHE_NAME must match v3.3.61 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1196,6 +1196,13 @@ test('v3.3.60 Bulk AI stability: per-key cooldown, slim light stubs, coalesced f
   // 4. Minimized pill ALWAYS restores live progress modal (never opens blank setup page)
   assert.ok(studio.includes('function showLiveBulkModal()') && studio.includes('if (_bulkState.running) {\n          showLiveBulkModal();\n          return;\n        }'), 'openBulkAiSolnModal and minimized pill must restore the live active progress modal');
   assert.ok(studio.includes('(_bulkState.running || _bulkState.hasFinishedResult) && _bulkState.minimized'), 'Minimized pill must remain clickable if a run finishes while minimized');
+});
+
+test('v3.3.61 Practice Mode prevents infinite Loading question hydration loop', () => {
+  const pm = fs.readFileSync(path.join(ROOT, 'src/js/practice_mode.js'), 'utf8');
+  assert.ok(pm.includes('function loadPracticeQuestion(loadOpts = {})'), 'loadPracticeQuestion must accept loadOpts');
+  assert.ok(pm.includes('const liveQ = getQuestionByIdFast(q.id);'), 'loadPracticeQuestion must re-sync stale detached practiceList refs');
+  assert.ok(pm.includes('!loadOpts?.skipHydrateRetry') && pm.includes('loadPracticeQuestion({ skipHydrateRetry: true });'), 'loadPracticeQuestion must guard against infinite hydrateQuestionsBatch recursion');
 });
 
 async function runBehavioralChecks() {
