@@ -2448,7 +2448,17 @@
             }
             return;
           }
-          if (state.practiceChecked) return;
+          if (state.practiceChecked) {
+            // Easy in-row 1-4 shortcuts for post-mortem error tags ("Why did you miss this?")
+            if (/^[1-4]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              const tagBtn = document.querySelector(`#prac-error-reason-bar [data-err-key="${e.key}"]`);
+              if (tagBtn) {
+                e.preventDefault();
+                tagBtn.click();
+              }
+            }
+            return;
+          }
         }
 
         // 3. MCQ / Multiple Correct / Paragraph MCQ: 1-4 or A-D

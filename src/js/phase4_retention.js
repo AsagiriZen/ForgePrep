@@ -295,13 +295,13 @@
       return `
         <div id="prac-error-reason-bar" class="rounded-xl bg-white/95 border border-rose-200/90 p-3 space-y-2 shadow-2xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs font-bold text-slate-800">Why did you miss this? <span class="text-[11px] font-normal text-slate-500">(1-tap post-mortem tag)</span></span>
+            <span class="text-xs font-bold text-slate-800">Why did you miss this? <span class="text-[11px] font-normal text-slate-500">(1-tap post-mortem tag<span class="hidden sm:inline"> • keys 1–4</span>)</span></span>
             <span id="prac-error-reason-status" class="text-[11px] font-semibold text-rose-600">${activeTag && ERROR_REASON_MAP.has(activeTag) ? `Tagged: ${escapeHtml(ERROR_REASON_MAP.get(activeTag).label)}` : ''}</span>
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
-            ${ERROR_REASON_TAGS.map((tag) => {
+            ${ERROR_REASON_TAGS.map((tag, idx) => {
               const isOn = activeTag === tag.id;
-              return `<button type="button" data-err-tag="${escapeHtml(tag.id)}" class="px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${isOn ? tag.activeCls : tag.badgeCls + ' hover:opacity-90'}">${escapeHtml(tag.label)}</button>`;
+              return `<button type="button" data-err-tag="${escapeHtml(tag.id)}" data-err-key="${idx + 1}" title="${escapeHtml(tag.label)} (Press ${idx + 1})" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${isOn ? tag.activeCls : tag.badgeCls + ' hover:opacity-90'}"><kbd class="hidden sm:inline-flex items-center justify-center w-4 h-4 rounded bg-black/10 font-mono text-[10px] leading-none">${idx + 1}</kbd><span>${escapeHtml(tag.label)}</span></button>`;
             }).join('')}
           </div>
         </div>`;
@@ -324,7 +324,7 @@
             const tag = ERROR_REASON_MAP.get(b.dataset.errTag);
             if (!tag) return;
             const isOn = next === tag.id;
-            b.className = `px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${isOn ? tag.activeCls : tag.badgeCls + ' hover:opacity-90'}`;
+            b.className = `inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${isOn ? tag.activeCls : tag.badgeCls + ' hover:opacity-90'}`;
           });
           if (typeof showToast === 'function') {
             const tag = ERROR_REASON_MAP.get(next);

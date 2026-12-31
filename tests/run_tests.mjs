@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.63 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.64 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.63</span>'), 'Sidebar version badge must be v3.3.63');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.63';"), 'CURRENT_APP_VERSION must be v3.3.63');
-  assert.ok(html.includes("appVersion: 'v3.3.63'"), 'appVersion fields must be v3.3.63');
-  assert.ok(html.includes('Using cached v3.3.63.'), 'Offline fallback toast must be v3.3.63');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.63';"), 'sw.js CACHE_NAME must match v3.3.63 in lockstep');
+  assert.ok(html.includes('>v3.3.64</span>'), 'Sidebar version badge must be v3.3.64');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.64';"), 'CURRENT_APP_VERSION must be v3.3.64');
+  assert.ok(html.includes("appVersion: 'v3.3.64'"), 'appVersion fields must be v3.3.64');
+  assert.ok(html.includes('Using cached v3.3.64.'), 'Offline fallback toast must be v3.3.64');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.64';"), 'sw.js CACHE_NAME must match v3.3.64 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1222,6 +1222,13 @@ test('v3.3.63 Orphan PDF safety: name+ID reference check, filenames in delete mo
   assert.ok(db.includes('window.getMissingSourcePdfGroups') && db.includes('window.reattachSourcePdfToQuestions'), 'Must expose missing source PDF grouping and 1-click re-attach helpers');
   assert.ok(settingsJs.includes('orphanPdfDetails') && settingsJs.includes('openOrphanPdfConfirmModal') && settingsJs.includes('renderMissingSourcePdfsUI'), 'Settings must show exact orphan PDF names/sizes before delete and render missing PDF re-attach list');
   assert.ok(modals.includes('id="ps-missing-pdfs-wrap"') && modals.includes('id="ps-missing-pdfs-list"'), 'Settings modal must expose Missing Source PDFs container');
+});
+
+test('v3.3.64 Post-mortem error reason tags expose 1-4 in-row keybinds after wrong answers', () => {
+  const p4 = fs.readFileSync(path.join(ROOT, 'src/js/phase4_retention.js'), 'utf8');
+  const wire = fs.readFileSync(path.join(ROOT, 'src/js/ui_wiring.js'), 'utf8');
+  assert.ok(p4.includes('data-err-key="${idx + 1}"') && p4.includes('keys 1–4'), 'Error reason tag pills must display 1-4 shortcut key badges');
+  assert.ok(wire.includes('#prac-error-reason-bar [data-err-key="${e.key}"]'), 'Practice keyboard handler must trigger post-mortem error tags with 1-4 after checking');
 });
 
 async function runBehavioralChecks() {
