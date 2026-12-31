@@ -957,6 +957,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-bold text-slate-900">Worked Solution &amp; Answer Key</span>
             <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="rev-gen-ai-sol-btn" class="text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">${(q.solution || q.solutionImageDataUrl) ? '✨ Explain with AI' : '✨ AI Solution'}</button>
               <button type="button" id="fb-recrop-q-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300">✂ Edit Q Crop</button>
               <button type="button" id="fb-recrop-sol-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300">✂ Edit Sol Crop</button>
             </div>
@@ -964,13 +965,28 @@
           ${q.answerKeyImageDataUrl ? `<img src="${q.answerKeyImageDataUrl}" alt="Answer Key" class="max-w-full max-h-24 h-auto rounded-lg border border-violet-200 bg-white p-1" />` : ''}
           ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Worked Solution" class="max-w-full h-auto rounded-lg border border-slate-200 bg-white" />` : ''}
           ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
-          ${(!q.solution && !q.solutionImageDataUrl && !q.answerKeyImageDataUrl) ? `<p class="text-xs text-slate-500 italic">No worked solution image/text attached yet. Use Solution PDF above to verify.</p>` : ''}
+          ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q, { compact: true }) : ''}
+          ${(!q.solution && !q.solutionImageDataUrl && !q.answerKeyImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No worked solution image/text attached yet. Click <strong>✨ AI Solution</strong> or check Solution PDF above.</p>` : ''}
         </div>
         ${isWrg && typeof renderPracticeErrorReasonPillsHtml === 'function' ? renderPracticeErrorReasonPillsHtml(q, revItem.errorReason || state.practiceCurrentAttemptErrTag) : ''}
         ${typeof renderTakeawayNoteBarHtml === 'function' ? renderTakeawayNoteBarHtml(q) : ''}`;
 
       if (isWrg && typeof wirePracticeErrorReasonPills === 'function') wirePracticeErrorReasonPills(q, fb);
       if (typeof wireTakeawayNoteBar === 'function') wireTakeawayNoteBar(q, fb);
+      const revAiOpts = {
+        userAnswer: isWrg ? String(revItem.userAnswer || '').trim() : '',
+        explainExistingSol: Boolean(q.solutionImageDataUrl)
+      };
+      if (typeof wireAiSolutionBlockActions === 'function') {
+        wireAiSolutionBlockActions(fb, q, () => showPracticeReviewFeedback(q), revAiOpts);
+      } else {
+        window.efHydrateAiDiagrams?.(fb);
+      }
+      document.getElementById('rev-gen-ai-sol-btn')?.addEventListener('click', async (ev) => {
+        if (await generateSingleAiSolutionForQuestion(q, ev.currentTarget, revAiOpts)) {
+          showPracticeReviewFeedback(q);
+        }
+      });
 
       document.getElementById('rev-back-analysis-btn')?.addEventListener('click', () => {
         const rec = state.practiceReviewContext?.record;
@@ -1007,9 +1023,17 @@
         if (chosen) showCbtResult(chosen);
       };
 
-      // Wire View All Questions & Reattempt buttons
+      // Wire View All Questions, Bulk AI Solns & Reattempt buttons
       const viewAllBtn = document.getElementById('res-view-all-prac-btn');
       if (viewAllBtn) viewAllBtn.onclick = () => openTestReviewInPractice(record, 0);
+
+      const resBulkAiBtn = document.getElementById('res-bulk-ai-sol-btn');
+      if (resBulkAiBtn) {
+        resBulkAiBtn.onclick = () => {
+          const testQs = (record.items || []).map((it) => state.questions.find((q) => q.id === it.questionId)).filter(Boolean);
+          window.efBulkAiSolnQueue?.open({ questions: testQs, scopeLabel: `Test: ${record.title}` });
+        };
+      }
 
       const reattemptBtn = document.getElementById('res-reattempt-btn');
       if (reattemptBtn) {

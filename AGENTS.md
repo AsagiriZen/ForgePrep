@@ -64,7 +64,7 @@ Always preserve in `<head>` of `index.html`:
 Also preserve the `WebSite` JSON-LD block, static favicon, and Open Graph / Twitter Card meta tags (`forgeprep-og.jpg`).
 
 ### 3.4 Strict Security & Privacy Rules
-- **API Key Isolation:** Strictly strip `geminiApiKey` from **all** exports, imports, `.forgeprep` test packs, JSON backups, error-report ZIPs, and P2P WebRTC sync payloads. Never log or transmit the user's Gemini API key anywhere except direct calls to Google's Gemini API.
+- **API Key Isolation:** Strictly strip **plaintext** `geminiApiKey`, `geminiApiKeys`, and `examforge_gemini_key` from **all** exports, imports, `.forgeprep` test packs, JSON backups, error-report ZIPs, and P2P WebRTC sync payloads. Never log or transmit Gemini API keys anywhere except direct calls to Google's Gemini API. An **opt-in** passkey-encrypted vault (`encryptedApiKeyVault`, `PBKDF2-SHA256` + `AES-256-GCM`, **OFF by default**) is permitted **only** in Personal ZIP/JSON Backups and Personal P2P Sync — never in `.forgeprep` shared packs or error-report ZIPs.
 - **Zero Cloud Storage:** All user data (questions, crops, tests, scorecards, settings) stays 100% local in **IndexedDB** + `localStorage`. Multi-device sync uses **encrypted P2P WebRTC via PeerJS** with QR pairing only.
 - **No Native Browser Dialogs:** Never use `window.alert()`, `window.confirm()`, or `window.prompt()`. Always use ForgePrep's custom in-app modals and toasts.
 - **Serverless Safety (`api/report-error.js`):** Preserve the 45 MB payload cap, per-IP rate limiting (5/hr), `allowed_mentions: { parse: [] }`, and prompt-injection sanitization.

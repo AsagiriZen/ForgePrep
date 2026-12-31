@@ -552,6 +552,7 @@
             <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
               <button id="practice-prev-btn" class="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 disabled:opacity-40 shrink-0" ${state.practiceIndex === 0 ? 'disabled' : ''}>← Prev</button>
               <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button id="practice-hint-btn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold shadow-2xs shrink-0" title="Get a non-spoiling AI hint before checking">💡 Hint</button>
                 <button id="practice-reattempt-btn" type="button" class="hidden px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold shadow-2xs shrink-0" title="Shortcut: Shift+R">↻ Solve Again</button>
                 <button id="practice-check-btn" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs shrink-0">${q.type === 'Subjective' ? 'Show Solution' : 'Check Answer'}</button>
                 <button id="practice-next-btn" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs disabled:opacity-40 shrink-0" ${state.practiceIndex >= state.practiceList.length - 1 ? 'disabled' : ''}>Next →</button>
@@ -610,6 +611,33 @@
       const numInput = document.getElementById('practice-num-input');
       if (numInput) numInput.addEventListener('input', (e) => { state.practiceSelected = e.target.value; });
 
+      document.getElementById('practice-hint-btn')?.addEventListener('click', async (ev) => {
+        const hBtn = ev.currentTarget;
+        const fb = document.getElementById('practice-feedback');
+        if (!fb) return;
+        let apiKey = window.efAiKeyPool?.acquireHealthyKey?.(state.savedGeminiModel || '') || document.getElementById('ai-api-key')?.value.trim() || state.savedGeminiApiKey || '';
+        if (!apiKey) {
+          const setup = await openAiSetupPromptModal();
+          if (!setup) return;
+          apiKey = setup.apiKey;
+        }
+        hBtn.disabled = true;
+        hBtn.textContent = 'Thinking…';
+        try {
+          const res = await window.efGenerateRichAiSolution(q, { apiKey, mode: 'hint', interactiveFast: true });
+          fb.classList.remove('hidden');
+          fb.className = 'rounded-xl p-3.5 border border-amber-200 bg-amber-50/80 text-amber-950 space-y-1';
+          const hHtml = window.formatSolutionHtml ? window.formatSolutionHtml(res.hint) : escapeHtml(res.hint);
+          fb.innerHTML = `<div class="text-[10.5px] font-bold uppercase tracking-wider text-amber-800">💡 Hint (No Spoiler)</div><div class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${hHtml}</div>`;
+          window.efHydrateAiDiagrams?.(fb);
+          hBtn.textContent = '💡 Hint';
+        } catch (err) {
+          showToast(`Hint failed: ${err?.message || err}`, 'error');
+          hBtn.textContent = '💡 Hint';
+        } finally {
+          hBtn.disabled = false;
+        }
+      });
       document.getElementById('practice-view-q-pdf-btn')?.addEventListener('click', () => openQuestionPdfModal(q));
       document.getElementById('prac-recrop-missing-q-btn')?.addEventListener('click', () => openPracticeRecropInPdf2Cbt(q, 'question'));
       document.getElementById('prac-recover-qimg-btn')?.addEventListener('click', async (ev) => {
@@ -797,91 +825,73 @@
       });
     }
 
-    async function generateSingleAiSolutionForQuestion(q, btnEl) {
-      let apiKey = document.getElementById('ai-api-key')?.value.trim() || state.savedGeminiApiKey || '';
+    async function generateSingleAiSolutionForQuestion(q, btnEl, opts = {}) {
+      let apiKey = window.efAiKeyPool?.acquireHealthyKey?.(state.savedGeminiModel || '') || document.getElementById('ai-api-key')?.value.trim() || state.savedGeminiApiKey || '';
       let model = state.savedGeminiModel || document.getElementById('ai-model')?.value || '';
       if (!apiKey || !model || model === 'custom') {
         const setup = await openAiSetupPromptModal();
         if (!setup) return false;
         apiKey = setup.apiKey;
         model = setup.model;
+        if (window.efAiKeyPool && !window.efAiKeyPool.getAll().includes(apiKey)) {
+          await window.efAiKeyPool.save([...window.efAiKeyPool.getAll(), apiKey], { persistLocal: true });
+        }
       }
 
+      const prevLabel = btnEl?.textContent || '✨ AI Solution';
       if (btnEl) {
         btnEl.disabled = true;
-        btnEl.textContent = 'Generating AI Solution...';
+        btnEl.textContent = 'Generating…';
       }
 
-      const hasKnownKey = Boolean(String(q.correctAnswer || '').trim()) || q.type === 'Subjective';
-      const concisePrompt = hasKnownKey
-        ? `JEE tutor. Write a crisp, short step-by-step solution (3-5 brief numbered steps, no filler) leading to${q.correctAnswer ? ` Answer: ${q.correctAnswer}` : ' the final answer'}.\nType: ${q.type}${q.paragraphText ? `\nPassage: ${q.paragraphText}` : ''}${q.text ? `\nQ: ${q.text}` : ''}`
-        : `JEE tutor. Solve concisely in 3-5 brief numbered steps (no filler). Return JSON {"correctAnswer":"<exact key>","solution":"<steps>"}.\nType: ${q.type}${q.paragraphText ? `\nPassage: ${q.paragraphText}` : ''}${q.text ? `\nQ: ${q.text}` : ''}`;
-
-      const solveSchema = {
-        type: 'OBJECT',
-        properties: {
-          correctAnswer: { type: 'STRING' },
-          solution: { type: 'STRING' }
-        },
-        required: ['solution']
-      };
-
       try {
-        const parts = [{ text: concisePrompt }];
-        if (q.paragraphImageDataUrl && q.paragraphImageDataUrl.includes(',')) {
-          const pImg = await compressDataUrlForAi(q.paragraphImageDataUrl, 960, 0.76);
-          if (pImg.data) parts.push({ inline_data: { mime_type: pImg.mimeType, data: pImg.data } });
-        }
-        if (q.imageDataUrl && q.imageDataUrl.includes(',')) {
-          const qImg = await compressDataUrlForAi(q.imageDataUrl, 960, 0.78);
-          if (qImg.data) parts.push({ inline_data: { mime_type: qImg.mimeType, data: qImg.data } });
-        }
-
-        const genConfig = {
-          temperature: 0.1,
-          maxOutputTokens: 750,
-          thinkingConfig: { thinkingBudget: 0 }
-        };
-        if (!hasKnownKey) {
-          genConfig.responseMimeType = 'application/json';
-          genConfig.responseSchema = solveSchema;
-        }
-
-        const data = await callGeminiWithRetryAndFallback(
+        const hasOfficialSolImg = Boolean(q.solutionImageDataUrl && q.solutionImageDataUrl.includes(','));
+        const res = await window.efGenerateRichAiSolution(q, {
           apiKey,
           model,
-          { contents: [{ parts }], generationConfig: genConfig },
-          null,
-          { interactiveFast: true }
-        );
-        const rawTxt = extractGeminiResponseText(data);
-        let solText = '';
-        let foundAns = '';
-        if (hasKnownKey) {
-          solText = rawTxt;
-        } else {
-          const parsed = parseJsonObjectResilient(rawTxt);
-          solText = String(parsed?.solution || '').trim() || rawTxt;
-          foundAns = String(parsed?.correctAnswer || '').trim().toUpperCase();
+          mode: 'detailed',
+          userAnswer: opts.userAnswer || '',
+          explainExistingSol: Boolean(opts.explainExistingSol || (hasOfficialSolImg && !q.aiSolution)),
+          interactiveFast: true
+        });
+        q.aiSolution = res.solution;
+        q.aiShortcut = res.shortcut;
+        q.aiTakeaway = res.takeaway || q.aiTakeaway || '';
+        q.aiKeyMismatch = res.keyMismatchNote || '';
+        q.aiGeneratedAt = Date.now();
+        if (!q.correctAnswer && res.correctAnswer && q.type !== 'Subjective') {
+          q.correctAnswer = res.correctAnswer;
         }
-        if (solText) {
-          q.solution = solText.trim();
-          if (!q.correctAnswer && foundAns && q.type !== 'Subjective') {
-            q.correctAnswer = foundAns;
-          }
-          await saveQuestionToDB(q);
-          showToast('AI worked solution generated and saved!');
-          return true;
-        }
-        throw new Error('Empty response from Gemini.');
+        await saveQuestionToDB(q);
+        showToast('Detailed AI solution + shortcut saved!');
+        return true;
       } catch (err) {
         showToast(`AI solution failed: ${err.message}`, 'error');
         if (btnEl) {
           btnEl.disabled = false;
-          btnEl.textContent = '✨ Generate AI Solution';
+          btnEl.textContent = prevLabel;
         }
         return false;
       }
+    }
+
+    function wireAiSolutionBlockActions(container, q, rerenderFn, opts = {}) {
+      if (!container) return;
+      window.efHydrateAiDiagrams?.(container);
+      container.querySelector('[data-ai-regen-sol]')?.addEventListener('click', async (ev) => {
+        if (await generateSingleAiSolutionForQuestion(q, ev.currentTarget, opts)) rerenderFn();
+      });
+      container.querySelector('[data-ai-save-takeaway]')?.addEventListener('click', async (ev) => {
+        const tk = String(q.aiTakeaway || '').trim();
+        if (!tk) return;
+        q.notes = tk;
+        const inp = container.querySelector('#prac-takeaway-input');
+        if (inp) inp.value = tk;
+        await saveQuestionToDB(q);
+        ev.currentTarget.textContent = 'Saved ✓';
+        ev.currentTarget.disabled = true;
+        showToast('Saved takeaway note to Chapter Revision Sheet!');
+      });
     }
 
     async function checkPracticeAnswer(q) {
@@ -904,13 +914,14 @@
                 <span class="text-xs font-mono text-slate-500">Time: ${formatTime(state.practiceTimerSec)}</span>
                 <button type="button" id="fb-recrop-q-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300" title="Open Question PDF at this exact page to re-crop the question">✂ Edit Q Crop</button>
                 <button type="button" id="fb-recrop-sol-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300" title="Open Solution PDF at this exact page to re-crop the solution">✂ Edit Sol Crop</button>
-                ${(!q.solution && !q.solutionImageDataUrl) ? `<button type="button" id="fb-gen-ai-sol-btn" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white shadow-2xs">✨ Generate AI Solution</button>` : ''}
+                <button type="button" id="fb-gen-ai-sol-btn" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white shadow-2xs">${(q.solution || q.solutionImageDataUrl) ? '✨ Explain with AI' : '✨ AI Solution'}</button>
               </div>
             </div>
             ${q.answerKeyImageDataUrl ? `<img src="${q.answerKeyImageDataUrl}" alt="Answer Key" class="max-w-full max-h-24 h-auto rounded-lg border border-violet-200 bg-white p-1" />` : ''}
             ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Bundled Answer" class="max-w-full h-auto rounded-lg border border-blue-200 bg-white" />` : ''}
             ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
-            ${(!q.solution && !q.solutionImageDataUrl) ? `<p class="text-xs text-slate-500 italic">No solution attached yet. Click <strong>✨ Generate AI Solution</strong> above or check the Solution PDF.</p>` : ''}
+            ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q) : ''}
+            ${(!q.solution && !q.solutionImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No solution attached yet. Click <strong>✨ AI Solution</strong> above or check the Solution PDF.</p>` : ''}
             <div class="flex items-center gap-2 pt-2 border-t border-blue-200/70">
               <span class="text-xs font-semibold text-slate-700">How did you do?</span>
               <button type="button" id="subj-eval-right" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">Correct</button>
@@ -920,9 +931,10 @@
             ${typeof renderTakeawayNoteBarHtml === 'function' ? renderTakeawayNoteBarHtml(q) : ''}
           `;
           if (typeof wireTakeawayNoteBar === 'function') wireTakeawayNoteBar(q, fb);
+          wireAiSolutionBlockActions(fb, q, renderSubjFeedback, { explainExistingSol: Boolean(q.solutionImageDataUrl) });
           const aiBtn = document.getElementById('fb-gen-ai-sol-btn');
           if (aiBtn) aiBtn.addEventListener('click', async () => {
-            if (await generateSingleAiSolutionForQuestion(q, aiBtn)) renderSubjFeedback();
+            if (await generateSingleAiSolutionForQuestion(q, aiBtn, { explainExistingSol: Boolean(q.solutionImageDataUrl) })) renderSubjFeedback();
           });
           const recropQBtnSubj = document.getElementById('fb-recrop-q-btn');
           if (recropQBtnSubj) recropQBtnSubj.addEventListener('click', () => openPracticeRecropInPdf2Cbt(q, 'question'));
@@ -1088,7 +1100,7 @@
                 <button type="button" id="prac-sol-toggle-mobile-btn" class="text-[11px] font-semibold px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 whitespace-nowrap">${solCollapsed ? 'Show' : 'Hide'}</button>
               </div>
               <div id="fb-sol-actions-row" class="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
-                ${(!q.solution && !q.solutionImageDataUrl) ? `<button type="button" id="fb-gen-ai-sol-btn" class="hidden sm:inline-flex items-center text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">✨ Generate AI Solution</button>` : ''}
+                <button type="button" id="fb-gen-ai-sol-btn" class="hidden sm:inline-flex items-center text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">${(q.solution || q.solutionImageDataUrl) ? '✨ Explain with AI' : '✨ AI Solution'}</button>
                 <button type="button" id="fb-recrop-q-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300" title="Open Question PDF at this exact page to re-crop the question">✂ Edit Q Crop</button>
                 <button type="button" id="fb-recrop-sol-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300" title="Open Solution PDF at this exact page to re-crop the solution">✂ Edit Sol Crop</button>
                 <button type="button" id="fb-view-q-pdf-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200">Question PDF</button>
@@ -1096,11 +1108,12 @@
                 <button type="button" id="fb-edit-sol-btn" class="text-[11px] font-semibold px-2 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200">${(q.solution || q.solutionImageDataUrl) ? 'Edit Solution' : '+ Add Solution'}</button>
               </div>
             </div>
-            ${(!q.solution && !q.solutionImageDataUrl) ? `<button type="button" id="fb-gen-ai-sol-mobile-btn" class="sm:hidden w-full text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">✨ Generate AI Solution</button>` : ''}
+            <button type="button" id="fb-gen-ai-sol-mobile-btn" class="sm:hidden w-full text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">${(q.solution || q.solutionImageDataUrl) ? '✨ Explain with AI' : '✨ AI Solution'}</button>
             <div id="prac-sol-body" class="${solCollapsed ? 'hidden' : 'space-y-2'}">
               ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line text-slate-800">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
               ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Worked Solution" class="max-w-full h-auto rounded-lg border border-slate-200 bg-white" />` : ''}
-              ${(!q.solution && !q.solutionImageDataUrl) ? `<p class="text-xs text-slate-500 italic">No worked solution attached yet. Click <strong>✨ Generate AI Solution</strong> above or <strong>+ Add Solution</strong>.</p>` : ''}
+              ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q) : ''}
+              ${(!q.solution && !q.solutionImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No worked solution attached yet. Click <strong>✨ AI Solution</strong> above or <strong>+ Add Solution</strong>.</p>` : ''}
             </div>
           </div>
           ${typeof renderTakeawayNoteBarHtml === 'function' ? renderTakeawayNoteBarHtml(q) : ''}
@@ -1143,13 +1156,19 @@
           };
           document.addEventListener('click', window._fpSolActionsDocClose);
         }
+        const aiOpts = {
+          userAnswer: (!correct && !isSolutionMode) ? String(state.practiceSelected || '').trim() : '',
+          explainExistingSol: Boolean(q.solutionImageDataUrl)
+        };
+        document.getElementById('practice-hint-btn')?.classList.add('hidden');
+        wireAiSolutionBlockActions(fb, q, renderObjectiveFeedback, aiOpts);
         const aiBtn = document.getElementById('fb-gen-ai-sol-btn');
         if (aiBtn) aiBtn.addEventListener('click', async () => {
-          if (await generateSingleAiSolutionForQuestion(q, aiBtn)) renderObjectiveFeedback();
+          if (await generateSingleAiSolutionForQuestion(q, aiBtn, aiOpts)) renderObjectiveFeedback();
         });
         const aiMobBtn = document.getElementById('fb-gen-ai-sol-mobile-btn');
         if (aiMobBtn) aiMobBtn.addEventListener('click', async () => {
-          if (await generateSingleAiSolutionForQuestion(q, aiMobBtn)) renderObjectiveFeedback();
+          if (await generateSingleAiSolutionForQuestion(q, aiMobBtn, aiOpts)) renderObjectiveFeedback();
         });
         const fbRecropQBtn = document.getElementById('fb-recrop-q-btn');
         if (fbRecropQBtn) fbRecropQBtn.addEventListener('click', () => openPracticeRecropInPdf2Cbt(q, 'question'));

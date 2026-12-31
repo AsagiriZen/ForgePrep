@@ -30,6 +30,7 @@ const MAIN_JS_MODULES = [
   'src/js/parser_answerkey.js',
   'src/js/parser_pdf.js',
   'src/js/ai_vision.js',
+  'src/js/ai_soln_studio.js',
   'src/js/practice_bank.js',
   'src/js/practice_mode.js',
   'src/js/cbt_builder.js',

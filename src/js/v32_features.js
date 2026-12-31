@@ -206,7 +206,7 @@
           await loadJsonLayoutProfiles();
           if (typeof showToast === 'function') showToast('Checked for updates & refreshed offline shell + JSON profiles!', 'success');
         } catch {
-          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.55.', 'info');
+          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.56.', 'info');
         }
       }
 
@@ -590,16 +590,18 @@
         const safePack = {
           format: 'forgeprep-test-pack',
           schemaVersion: 1,
-          appVersion: 'v3.3.55',
+          appVersion: 'v3.3.56',
           exportedAt: new Date().toISOString(),
           title: title || 'ForgePrep Test Pack',
           questions: qs.map((q) => {
             const copy = { ...q };
             delete copy.geminiApiKey;
+            delete copy.geminiApiKeys;
+            delete copy.encryptedApiKeyVault;
             return copy;
           })
         };
-        const safeJson = JSON.stringify(safePack, (k, v) => (k === 'geminiApiKey' ? undefined : v), 2);
+        const safeJson = JSON.stringify(safePack, (k, v) => ((k === 'geminiApiKey' || k === 'geminiApiKeys' || k === 'encryptedApiKeyVault') ? undefined : v), 2);
         const blob = new Blob([safeJson], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');

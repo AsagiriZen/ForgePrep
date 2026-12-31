@@ -177,11 +177,13 @@
       const nonCooled = rawCandidates.filter((m) => (state._modelCooldownUntil[m] || 0) <= nowTs);
       const candidates = nonCooled.length > 0 ? nonCooled : rawCandidates.slice(0, 2);
 
-      // Adaptive RPM Pacing: fast 900ms gap for single interactive clicks; 2800-3800ms for batch loops
-      const minGapMs = callOpts?.interactiveFast ? 900 : (/flash-lite/i.test(candidates[0] || '') ? 2800 : 3800);
-      const elapsedSinceLast = nowTs - (state._lastGeminiCallTs || 0);
-      if (state._lastGeminiCallTs && elapsedSinceLast < minGapMs) {
-        await sleepAbortable(minGapMs - elapsedSinceLast, batchSignal);
+      // Adaptive RPM Pacing: skip global gap when parallel multi-key workers hold distinct keys
+      if (!callOpts?.skipGlobalGap) {
+        const minGapMs = callOpts?.interactiveFast ? 900 : (/flash-lite/i.test(candidates[0] || '') ? 2800 : 3800);
+        const elapsedSinceLast = nowTs - (state._lastGeminiCallTs || 0);
+        if (state._lastGeminiCallTs && elapsedSinceLast < minGapMs) {
+          await sleepAbortable(minGapMs - elapsedSinceLast, batchSignal);
+        }
       }
 
       const backoffMs = [1500, 3500];

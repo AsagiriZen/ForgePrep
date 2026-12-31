@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.55 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.56 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.55</span>'), 'Sidebar version badge must be v3.3.55');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.55';"), 'CURRENT_APP_VERSION must be v3.3.55');
-  assert.ok(html.includes("appVersion: 'v3.3.55'"), 'appVersion fields must be v3.3.55');
-  assert.ok(html.includes('Using cached v3.3.55.'), 'Offline fallback toast must be v3.3.55');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.55';"), 'sw.js CACHE_NAME must match v3.3.55 in lockstep');
+  assert.ok(html.includes('>v3.3.56</span>'), 'Sidebar version badge must be v3.3.56');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.56';"), 'CURRENT_APP_VERSION must be v3.3.56');
+  assert.ok(html.includes("appVersion: 'v3.3.56'"), 'appVersion fields must be v3.3.56');
+  assert.ok(html.includes('Using cached v3.3.56.'), 'Offline fallback toast must be v3.3.56');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.56';"), 'sw.js CACHE_NAME must match v3.3.56 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1070,6 +1070,28 @@ test('v3.3.54 Deleting saved tests removes exclusive test-only Qs, detaches shar
   assert.ok(wiring.includes('await deleteSavedTestsByIds(delTestIds);'), 'Tests reset modal must use deleteSavedTestsByIds');
 });
 
+test('v3.3.56 AI Solution Studio: Detailed + Shortcut block, two-tier Chem renderer, bulk queues & strict vault boundary', () => {
+  const studio = fs.readFileSync(path.join(ROOT, 'src/js/ai_soln_studio.js'), 'utf8');
+  const pm = fs.readFileSync(path.join(ROOT, 'src/js/practice_mode.js'), 'utf8');
+  const cbt = fs.readFileSync(path.join(ROOT, 'src/js/cbt_engine.js'), 'utf8');
+  const bank = fs.readFileSync(path.join(ROOT, 'src/js/practice_bank.js'), 'utf8');
+  const v32f = fs.readFileSync(path.join(ROOT, 'src/js/v32_features.js'), 'utf8');
+  const sc = fs.readFileSync(path.join(ROOT, 'src/js/v32_scorecard.js'), 'utf8');
+  const backup = fs.readFileSync(path.join(ROOT, 'src/js/backup_zip.js'), 'utf8');
+  const p2p = fs.readFileSync(path.join(ROOT, 'src/js/p2p_sync.js'), 'utf8');
+  assert.ok(studio.includes('const DEFAULT_WORKERS = 6;') && studio.includes('const MAX_WORKERS = 12;'), 'Bulk queue must default to 6 workers with max 12');
+  assert.ok(studio.includes('smiles-drawer') && studio.includes('@rdkit/rdkit'), 'Must implement two-tier SmilesDrawer + lazy RDKit.js WASM renderer');
+  assert.ok(studio.includes("required: ['solution', 'shortcut']"), 'Detailed AI solution must always require a shortcut block');
+  assert.ok(studio.includes('AES-256-GCM') && studio.includes('PBKDF2-SHA256'), 'Passkey vault must use AES-256-GCM + PBKDF2-SHA256');
+  assert.ok(!/\beval\s*\(/.test(studio) && !/new\s+Function\s*\(/.test(studio), 'Safe math parser must never use eval() or new Function()');
+  assert.ok(pm.includes('practice-hint-btn') && pm.includes('q.aiSolution = res.solution;') && pm.includes('q.notes = tk;'), 'Practice Mode must add pre-solve Hint, separate q.aiSolution, and save suggested takeaway into q.notes');
+  assert.ok(cbt.includes('rev-gen-ai-sol-btn') && cbt.includes('res-bulk-ai-sol-btn'), 'Test Analysis and Review must expose AI Solution & Bulk AI Solns');
+  assert.ok(bank.includes('fld-ai-solns-btn') && bank.includes('bank-subj-ai-solns-btn') && bank.includes('data-ai-solns-chap'), 'Book, Subject, and Chapter views must each expose Bulk AI Solns button');
+  assert.ok(sc.includes('window.efExtractVisualBlocks'), 'formatSolutionHtml must extract visual blocks before HTML escaping');
+  assert.ok(v32f.includes('delete copy.encryptedApiKeyVault;') && v32f.includes('delete copy.geminiApiKeys;'), '.forgeprep shared packs must strictly strip keys AND encryptedApiKeyVault');
+  assert.ok(backup.includes('encryptedApiKeyVault') && p2p.includes('encryptedApiKeyVault'), 'Personal Backup & P2P Sync must allow only validated encryptedApiKeyVault');
+});
+
 async function runBehavioralChecks() {
   const name = 'v3.3.54 Behavioral check: computePdfFingerprint, getReferencedPdfIdsSet, strict PDF lookup & deleteSavedTestsByIds';
   try {
@@ -1154,6 +1176,64 @@ async function runBehavioralChecks() {
 }
 
 await runBehavioralChecks();
+
+async function runAiStudioBehavioralChecks() {
+  const name = 'v3.3.56 Behavioral check: AES-256-GCM key vault round-trip, SVG sanitizer & safe math parser';
+  try {
+    const studio = fs.readFileSync(path.join(ROOT, 'src/js/ai_soln_studio.js'), 'utf8');
+    const noopEl = () => ({ classList: { add() {}, remove() {}, toggle() {}, contains() { return true; } }, addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; }, setAttribute() {}, remove() {}, appendChild() {}, dataset: {}, value: '', textContent: '', innerHTML: '' });
+    const mockWin = { addEventListener() {}, removeEventListener() {} };
+    const sandbox = {
+      window: mockWin,
+      globalThis: { crypto: globalThis.crypto },
+      crypto: globalThis.crypto,
+      TextEncoder, TextDecoder, btoa, atob, Uint8Array, Array, Set, Map, Math, Number, String, Boolean, JSON, Date, Object, Error, RegExp, Promise, parseFloat, isFinite,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      document: { documentElement: { getAttribute: () => 'light' }, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], createElement: noopEl, createElementNS: noopEl, body: { appendChild() {} }, head: { appendChild() {} }, addEventListener() {} },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      state: {},
+      escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+      idbGet: async () => null,
+      idbPut: async () => {},
+      showToast: () => {}
+    };
+    vm.runInNewContext(studio, sandbox);
+
+    // 1. Encrypt 2 keys, verify zero plaintext leaks, right passkey decrypts, wrong passkey fails
+    const secretKeys = ['AIzaSyFakeKeyOne1234567890', 'AIzaSyFakeKeyTwo0987654321'];
+    const vault = await mockWin.efKeyVault.encrypt(secretKeys, 'my-strong-pass-99');
+    assert.ok(mockWin.efKeyVault.isValid(vault), 'Vault must pass strict shape validation');
+    const serialized = JSON.stringify(vault);
+    assert.ok(!serialized.includes('AIzaSyFakeKeyOne') && !serialized.includes('AIzaSyFakeKeyTwo'), 'Vault JSON must contain ZERO plaintext API keys');
+    const restored = await mockWin.efKeyVault.decrypt(vault, 'my-strong-pass-99');
+    assert.deepStrictEqual(restored, secretKeys, 'Correct passkey must decrypt exact key pool');
+    let wrongFailed = false;
+    try { await mockWin.efKeyVault.decrypt(vault, 'wrong-passkey'); } catch { wrongFailed = true; }
+    assert.ok(wrongFailed, 'Wrong passkey MUST fail decryption');
+    assert.strictEqual(mockWin.efKeyVault.isValid({ ...vault, geminiApiKey: 'AIzaLeak' }), false, 'Vault validator must reject stray plaintext key properties');
+
+    // 2. SVG sanitizer strips scripts, event handlers, foreignObject & external images
+    const dirtySvg = '<svg><script>alert(1)</script><foreignObject><div>xss</div></foreignObject><image href="https://evil.com/x.png"/><line x1="0" y1="0" x2="10" y2="10" onclick="alert(2)" stroke="#000"/></svg>';
+    const cleanSvg = mockWin.efSanitizeAiSvg(dirtySvg);
+    assert.ok(!/<script/i.test(cleanSvg) && !/foreignObject/i.test(cleanSvg) && !/onclick/i.test(cleanSvg) && !/<image/i.test(cleanSvg), 'SVG sanitizer must remove all active/external vectors');
+    assert.ok(/<line\b/i.test(cleanSvg), 'SVG sanitizer must preserve safe geometry');
+
+    // 3. Safe math parser evaluates expressions accurately without eval
+    const f = mockWin.efCompileSafeMathExpr('2x^2 + sin(0) - 1');
+    assert.strictEqual(f(2), 7, 'Safe math parser must evaluate 2*(2^2)+sin(0)-1 = 7');
+    const g = mockWin.efCompileSafeMathExpr('sqrt(x) + abs(-3)');
+    assert.strictEqual(g(9), 6, 'Safe math parser must evaluate sqrt(9)+abs(-3) = 6');
+
+    console.log(`  [PASS] ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  [FAIL] ${name}: ${err.message}`);
+    failed++;
+  }
+}
+
+await runAiStudioBehavioralChecks();
 
 console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) process.exit(1);

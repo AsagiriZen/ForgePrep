@@ -294,6 +294,9 @@
       const clone = Array.isArray(obj) ? obj.map(stripGeminiApiKeyFromBackupObj) : { ...obj };
       if (!Array.isArray(clone)) {
         for (const k of Object.keys(clone)) {
+          if (k === 'encryptedApiKeyVault' && typeof window.efKeyVault?.isValid === 'function' && window.efKeyVault.isValid(clone[k])) {
+            continue; // Opt-in AES-256-GCM encrypted vault is explicitly allowed
+          }
           if (/gemini.*key|api.?key/i.test(k)) {
             delete clone[k];
           } else if (clone[k] && typeof clone[k] === 'object') {

@@ -607,7 +607,11 @@
       }
 
       window.formatSolutionHtml = function formatSolutionHtml(raw) {
-        let safe = typeof escapeHtml === 'function' ? escapeHtml(String(raw || '')) : String(raw || '');
+        const rawStr = String(raw || '');
+        const visExtracted = (typeof window.efExtractVisualBlocks === 'function')
+          ? window.efExtractVisualBlocks(rawStr)
+          : { text: rawStr, blocks: [] };
+        let safe = typeof escapeHtml === 'function' ? escapeHtml(visExtracted.text) : visExtracted.text;
         // Extract $$...$$ and $...$ math segments first so markdown bold doesn't touch math *
         const mathTokens = [];
         safe = safe.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => {
@@ -625,6 +629,13 @@
         safe = safe.replace(/`([^`\n]+?)`/g, '<code class="px-1 py-0.5 rounded bg-slate-100 text-[0.9em]">$1</code>');
         // Restore rendered math
         safe = safe.replace(/@@MATH_(?:BLK|INL)_(\d+)@@/g, (_, idx) => mathTokens[Number(idx)] || '');
+        // Restore diagram placeholders (rendered by window.efHydrateAiDiagrams)
+        if (visExtracted.blocks.length > 0 && typeof window.efRenderVisualPlaceholderHtml === 'function') {
+          safe = safe.replace(/@@EF_VIS_(\d+)@@/g, (_, idx) => {
+            const blk = visExtracted.blocks[Number(idx)];
+            return blk ? window.efRenderVisualPlaceholderHtml(blk) : '';
+          });
+        }
         return safe;
       };
 

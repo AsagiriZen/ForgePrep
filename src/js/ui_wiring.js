@@ -2987,7 +2987,7 @@
       };
       const hideDbTransferUI = () => document.getElementById('db-transfer-modal')?.classList.add('hidden');
 
-      async function runBackupZipExport({ includePdfs = false, fileWritable = null } = {}) {
+      async function runBackupZipExport({ includePdfs = false, encryptedApiKeyVault = null, fileWritable = null } = {}) {
         const defaultFilename = `forgeprep-${includePdfs ? 'full-archive' : 'compact-backup'}-${new Date().toISOString().slice(0, 10)}.zip`;
         await runWithBackgroundKeepAlive('Exporting Backup', async () => {
         const t0 = performance.now();
@@ -3135,7 +3135,7 @@
             await updateDbTransferUI('Exporting Backup ZIP...', stepDone, totalSteps, `Streaming Qs ${exportedQs.toLocaleString()}/${totalQCount.toLocaleString()} (${exportedImgs.toLocaleString()} WebP)...`, t0);
           }
 
-          // 3. Write compact manifest.json (version 4 — raw binary WebP images in images/ + optional PDFs, strictly no API key)
+          // 3. Write compact manifest.json (version 4 — raw binary WebP images in images/ + optional PDFs, strictly no plaintext API key)
           const manifestPayload = stripGeminiApiKeyFromBackupObj({
             version: 4,
             format: 'forgeprep-chunked-v4',
@@ -3156,7 +3156,8 @@
             chapterSections: getChapterSectionOverrides(),
             subjectSections: loadSubjectSectionsStore(),
             theme: localStorage.getItem('examforge_theme') || 'light',
-            pdfs: pdfManifest
+            pdfs: pdfManifest,
+            ...(encryptedApiKeyVault && window.efKeyVault?.isValid?.(encryptedApiKeyVault) ? { encryptedApiKeyVault } : {})
           });
           await writer.addEntry('manifest.json', JSON.stringify(manifestPayload));
           const zipBlob = await writer.finish();
@@ -3200,6 +3201,23 @@
         document.getElementById('ebm-confirm-export-btn')?.addEventListener('click', async () => {
           const modeVal = modal.querySelector('input[name="ebm-backup-mode"]:checked')?.value || 'compact';
           const includePdfs = modeVal === 'full';
+          const wantEncKeys = Boolean(document.getElementById('ebm-include-enc-keys')?.checked);
+          let encryptedApiKeyVault = null;
+          if (wantEncKeys) {
+            const keys = window.efAiKeyPool?.getAll?.() || [];
+            if (keys.length === 0) {
+              showToast('No API keys found in your pool to encrypt.', 'info');
+            } else {
+              const pw = await window.efKeyVault?.promptPasskey?.({ mode: 'encrypt' });
+              if (!pw) return;
+              try {
+                encryptedApiKeyVault = await window.efKeyVault.encrypt(keys, pw);
+              } catch (err) {
+                showToast(`Encryption failed: ${err?.message || err}`, 'error');
+                return;
+              }
+            }
+          }
           closeEbm();
           const defaultFilename = `forgeprep-${includePdfs ? 'full-archive' : 'compact-backup'}-${new Date().toISOString().slice(0, 10)}.zip`;
           let fileWritable = null;
@@ -3215,7 +3233,12 @@
               fileWritable = null;
             }
           }
-          await runBackupZipExport({ includePdfs, fileWritable });
+          await runBackupZipExport({ includePdfs, encryptedApiKeyVault, fileWritable });
+        });
+        document.addEventListener('click', (ev) => {
+          if (ev.target?.closest?.('[data-open-key-pool]')) {
+            window.efAiKeyPool?.openModal?.();
+          }
         });
       })();
 
@@ -3318,6 +3341,9 @@
             parsed = JSON.parse(await file.text());
           }
           parsed = stripGeminiApiKeyFromBackupObj(parsed);
+          if (parsed.encryptedApiKeyVault && window.efKeyVault?.isValid?.(parsed.encryptedApiKeyVault)) {
+            setTimeout(() => { window.efKeyVault.tryUnlockAndSave(parsed.encryptedApiKeyVault).catch(() => {}); }, 350);
+          }
 
           if (parsed.subjectSections && typeof parsed.subjectSections === 'object') {
             saveSubjectSectionsStore(parsed.subjectSections);

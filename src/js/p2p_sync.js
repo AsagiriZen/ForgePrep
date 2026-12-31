@@ -195,7 +195,11 @@
         if (val instanceof Uint8Array || val instanceof ArrayBuffer) return val;
         const out = {};
         for (const [k, v] of Object.entries(val)) {
-          if (k === 'geminiApiKey' || k === 'examforge_gemini_key') continue;
+          if (k === 'encryptedApiKeyVault' && typeof window.efKeyVault?.isValid === 'function' && window.efKeyVault.isValid(v)) {
+            out[k] = v; // Opt-in AES-256-GCM encrypted vault only (zero plaintext)
+            continue;
+          }
+          if (k === 'geminiApiKey' || k === 'geminiApiKeys' || k === 'examforge_gemini_key' || /gemini.*key|api.?key/i.test(k)) continue;
           out[k] = (v && typeof v === 'object') ? stripGeminiApiKeyDeep(v) : v;
         }
         return out;
@@ -246,6 +250,9 @@
 
       async function mergeIncomingSnapshot(parsed, { skipRefresh = false } = {}) {
         if (!parsed || typeof parsed !== 'object') return { addedQ: 0, updatedQ: 0, addedTests: 0, addedPdfs: 0 };
+        if (parsed.encryptedApiKeyVault && window.efKeyVault?.isValid?.(parsed.encryptedApiKeyVault)) {
+          setTimeout(() => { window.efKeyVault.tryUnlockAndSave(parsed.encryptedApiKeyVault).catch(() => {}); }, 250);
+        }
         let addedQ = 0, updatedQ = 0, addedTests = 0, addedPdfs = 0;
 
         if (parsed.subjectSections && typeof parsed.subjectSections === 'object') {
@@ -466,7 +473,17 @@
         return lTs > (remoteEntry.ts || 0) || lAtt > (remoteEntry.att || 0) || (lSol === 1 && !remoteEntry.sol);
       }
 
-      function buildDeltaTransferPlan(remoteManifest, includePdfs = false) {
+      async function maybeBuildP2pEncryptedVault() {
+        const wantEnc = Boolean(document.getElementById('p2p-include-enc-keys')?.checked);
+        if (!wantEnc) return null;
+        const keys = window.efAiKeyPool?.getAll?.() || [];
+        if (keys.length === 0) return null;
+        const pw = await window.efKeyVault?.promptPasskey?.({ mode: 'encrypt', title: 'Encrypt Keys for P2P Sync' });
+        if (!pw) return null;
+        try { return await window.efKeyVault.encrypt(keys, pw); } catch { return null; }
+      }
+
+      function buildDeltaTransferPlan(remoteManifest, includePdfs = false, encryptedApiKeyVault = null) {
         const rm = remoteManifest || { q: {}, t: [], p: [] };
         const remoteQ = rm.q || {};
         const remoteT = new Set(rm.t || []);
@@ -485,7 +502,8 @@
           chapterSections: typeof getChapterSectionOverrides === 'function' ? getChapterSectionOverrides() : {},
           bookmarkGroups: typeof getBookmarkGroups === 'function' ? getBookmarkGroups() : [],
           activityDays: typeof getActivityMap === 'function' ? getActivityMap() : {},
-          tests: deltaTests
+          tests: deltaTests,
+          ...(encryptedApiKeyVault && window.efKeyVault?.isValid?.(encryptedApiKeyVault) ? { encryptedApiKeyVault } : {})
         });
 
         const deltaQIds = (state.questions || [])
@@ -1003,7 +1021,8 @@
                 t: Array.from(new Set([...(remoteManifest?.t || []), ...rxState.receivedTIds])),
                 p: Array.from(new Set([...(remoteManifest?.p || []), ...rxState.receivedPIds]))
               };
-              const plan = buildDeltaTransferPlan(mergedRemote, syncIncludePdfs);
+              const encVault = await maybeBuildP2pEncryptedVault();
+              const plan = buildDeltaTransferPlan(mergedRemote, syncIncludePdfs, encVault);
               await sendBatchesWithAck(conn, plan, `Sending updates to ${authedPeer.name}...`, waitAck);
               conn.send({ type: 'sync_all_done' });
               await refreshUIAfterSync();
@@ -1246,7 +1265,8 @@
               clearTimeout(nudgeTimer);
               activePeerUnavailableCb = null;
               try {
-                const plan = buildDeltaTransferPlan(msg.manifest, includePdfs);
+                const encVault = await maybeBuildP2pEncryptedVault();
+                const plan = buildDeltaTransferPlan(msg.manifest, includePdfs, encVault);
                 setProgressUI(true, `Sending to ${dev.name}...`, 10, plan.deltaQCount > 0 ? `Streaming ${plan.deltaQCount} new/updated Q(s) in memory-safe batches...` : 'Syncing metadata & checking for updates from other device...');
                 await sendBatchesWithAck(conn, plan, `Sending to ${dev.name}...`, waitAck);
                 conn.send({ type: 'stream_phase_done' });
