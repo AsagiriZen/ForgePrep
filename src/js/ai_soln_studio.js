@@ -1213,18 +1213,29 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         stopAfterCurrent: false,
         abortCtrl: null,
         minimized: false,
+        hasFinishedResult: false,
         scopeLabel: '',
         items: [],
         failedItems: [],
+        errorCounts: {},
+        lastErrorMsg: '',
         done: 0,
         ok: 0,
         fail: 0,
         startedAt: 0,
         workers: DEFAULT_WORKERS
       };
+      const _keyLastCallTs = {};
+      let _bulkUiLastPaintTs = 0;
+      let _bulkUiTimer = null;
 
       function isQuestionMissingSol(q) {
-        return !String(q.solution || '').trim() && !q.solutionImageDataUrl && !q._hasSolImg && !String(q.aiSolution || '').trim();
+        return !String(q.solution || '').trim()
+          && !q._hasSolutionText
+          && !q.solutionImageDataUrl
+          && !q._hasSolImg
+          && !String(q.aiSolution || '').trim()
+          && !q._hasAiSolution;
       }
 
       function formatEta(sec) {
@@ -1235,9 +1246,59 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         return `${m}m ${s}s`;
       }
 
+      function categorizeBulkError(errMsg) {
+        const s = String(errMsg || 'Unknown error');
+        if (/429|rate|quota|exhausted|resource_exhausted/i.test(s)) {
+          return /per\s*day|daily|rpd/i.test(s) ? 'Daily quota exhausted (RPD)' : 'Rate limit (HTTP 429 RPM)';
+        }
+        if (/503|overloaded|high\s+demand|busy|unavailable/i.test(s)) return 'Model overloaded (503)';
+        if (/timeout|timed?\s*out|aborted/i.test(s)) return 'Request timeout';
+        if (/network|failed to fetch|offline/i.test(s)) return 'Network error';
+        if (/401|403|api.?key|invalid/i.test(s)) return 'API key invalid/blocked';
+        return s.slice(0, 72);
+      }
+
+      function getTopBulkErrorSummary() {
+        const entries = Object.entries(_bulkState.errorCounts || {}).sort((a, b) => b[1] - a[1]);
+        if (entries.length === 0) return '';
+        const [label, cnt] = entries[0];
+        return `${label} (${cnt}×)`;
+      }
+
+      function getSoonestKeyWaitMs(model, excludeSet = null) {
+        const keys = getAllKeys();
+        if (keys.length === 0) return 0;
+        const excl = excludeSet instanceof Set ? excludeSet : new Set();
+        let best = Infinity;
+        for (const k of keys) {
+          if (excl.has(k)) continue;
+          const rem = getKeyCooldownRemainingMs(k, model);
+          if (rem < best) best = rem;
+        }
+        return Number.isFinite(best) ? best : 0;
+      }
+
+      function abortableBulkSleep(ms, signal) {
+        const waitMs = Math.max(0, Number(ms) || 0);
+        if (waitMs === 0) return Promise.resolve();
+        if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+        return new Promise((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(tid);
+            reject(new DOMException('Aborted', 'AbortError'));
+          };
+          const tid = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, waitMs);
+          signal?.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+
       function renderBulkPill() {
         let pill = document.getElementById('ef-ai-bulk-pill');
-        if (!_bulkState.running || !_bulkState.minimized) {
+        const shouldShow = (_bulkState.running || _bulkState.hasFinishedResult) && _bulkState.minimized;
+        if (!shouldShow) {
           pill?.remove();
           return;
         }
@@ -1245,19 +1306,29 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
           pill = document.createElement('button');
           pill.id = 'ef-ai-bulk-pill';
           pill.type = 'button';
-          pill.className = 'fixed bottom-4 right-4 z-[92] px-3.5 py-2 rounded-full bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-lg flex items-center gap-2 transition';
-          pill.addEventListener('click', () => {
-            _bulkState.minimized = false;
-            document.getElementById('ef-ai-bulk-modal')?.classList.remove('hidden');
-            pill.remove();
+          pill.className = 'fixed bottom-4 right-4 z-[96] px-3.5 py-2 rounded-full bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-lg flex items-center gap-2 transition';
+          pill.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showLiveBulkModal();
           });
           document.body.appendChild(pill);
         }
         const total = _bulkState.items.length || 1;
-        pill.textContent = `✨ AI Solns ${_bulkState.done}/${total}`;
+        if (_bulkState.running) {
+          pill.className = 'fixed bottom-4 right-4 z-[96] px-3.5 py-2 rounded-full bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-lg flex items-center gap-2 transition';
+          pill.textContent = `✨ AI Solns ${_bulkState.done}/${total}`;
+        } else if (_bulkState.fail > 0) {
+          pill.className = 'fixed bottom-4 right-4 z-[96] px-3.5 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-lg flex items-center gap-2 transition';
+          pill.textContent = `⚠ AI Solns ${_bulkState.ok}/${total} (${_bulkState.fail} failed)`;
+        } else {
+          pill.className = 'fixed bottom-4 right-4 z-[96] px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-lg flex items-center gap-2 transition';
+          pill.textContent = `✓ AI Solns ${_bulkState.ok}/${total}`;
+        }
       }
 
-      function updateBulkUi() {
+      function paintBulkUiNow() {
+        _bulkUiLastPaintTs = Date.now();
         const total = _bulkState.items.length || 1;
         const pct = Math.min(100, Math.round((_bulkState.done / total) * 100));
         const elapsedSec = _bulkState.startedAt ? (Date.now() - _bulkState.startedAt) / 1000 : 0;
@@ -1266,11 +1337,148 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         const pctEl = document.getElementById('ef-bq-pct');
         const stEl = document.getElementById('ef-bq-status');
         const etaEl = document.getElementById('ef-bq-eta');
+        const errEl = document.getElementById('ef-bq-err-summary');
+        const scopeEl = document.getElementById('ef-bq-scope-lbl');
+        if (scopeEl) scopeEl.textContent = _bulkState.scopeLabel || 'Bulk AI Solutions';
         if (bar) bar.style.width = `${pct}%`;
         if (pctEl) pctEl.textContent = `${pct}%`;
         if (stEl) stEl.textContent = `${_bulkState.ok} done · ${_bulkState.fail} failed · ${_bulkState.done}/${_bulkState.items.length}`;
         if (etaEl) etaEl.textContent = _bulkState.running ? `ETA ${formatEta(etaSec)}` : 'Finished';
+        if (errEl) {
+          const summary = getTopBulkErrorSummary();
+          if (summary && _bulkState.fail > 0) {
+            errEl.textContent = `Top error: ${summary}`;
+            errEl.classList.remove('hidden');
+          } else if (_bulkState.lastErrorMsg && _bulkState.running) {
+            errEl.textContent = _bulkState.lastErrorMsg;
+            errEl.classList.remove('hidden');
+          } else {
+            errEl.classList.add('hidden');
+          }
+        }
+        const stopBtn = document.getElementById('ef-bq-stop-btn');
+        const abortBtn = document.getElementById('ef-bq-abort-btn');
+        const closeDoneBtn = document.getElementById('ef-bq-close-done-btn');
+        const retryBtn = document.getElementById('ef-bq-retry-btn');
+        if (_bulkState.running) {
+          stopBtn?.classList.remove('hidden');
+          abortBtn?.classList.remove('hidden');
+          closeDoneBtn?.classList.add('hidden');
+          retryBtn?.classList.add('hidden');
+        } else {
+          stopBtn?.classList.add('hidden');
+          abortBtn?.classList.add('hidden');
+          closeDoneBtn?.classList.remove('hidden');
+          if (_bulkState.failedItems.length > 0 && retryBtn) {
+            retryBtn.textContent = `Retry Failed (${_bulkState.failedItems.length})`;
+            retryBtn.classList.remove('hidden');
+          } else {
+            retryBtn?.classList.add('hidden');
+          }
+        }
         renderBulkPill();
+      }
+
+      function updateBulkUi(force = false) {
+        if (force || (Date.now() - _bulkUiLastPaintTs >= 250)) {
+          if (_bulkUiTimer) { clearTimeout(_bulkUiTimer); _bulkUiTimer = null; }
+          paintBulkUiNow();
+        } else if (!_bulkUiTimer) {
+          _bulkUiTimer = setTimeout(() => {
+            _bulkUiTimer = null;
+            paintBulkUiNow();
+          }, 260);
+        }
+      }
+
+      function ensureBulkModalElement({ scopeLabel = '', setupHtml = '' } = {}) {
+        let wrap = document.getElementById('ef-ai-bulk-modal');
+        if (wrap) return wrap;
+        wrap = document.createElement('div');
+        wrap.id = 'ef-ai-bulk-modal';
+        wrap.className = 'fixed inset-0 z-[98] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4';
+        wrap.innerHTML = `
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <h3 class="text-sm font-bold text-slate-900 truncate">✨ Generate Bulk AI Solutions</h3>
+                <p id="ef-bq-scope-lbl" class="text-[11px] text-slate-500 truncate">${escapeHtml(scopeLabel || _bulkState.scopeLabel || 'Selection')}</p>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" id="ef-bq-min-btn" class="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:bg-slate-100">Minimize</button>
+                <button type="button" id="ef-bq-x-btn" class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">&times;</button>
+              </div>
+            </div>
+            <div id="ef-bq-setup" class="p-5 space-y-3.5 text-xs">${setupHtml}</div>
+            <div id="ef-bq-run" class="hidden p-5 space-y-3 text-xs">
+              <div class="flex items-center justify-between">
+                <span id="ef-bq-status" class="font-semibold text-slate-800">Starting…</span>
+                <span id="ef-bq-pct" class="font-mono font-bold text-violet-700">0%</span>
+              </div>
+              <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                <div id="ef-bq-bar" class="h-full bg-gradient-to-r from-violet-600 to-indigo-500 transition-all duration-150" style="width:0%"></div>
+              </div>
+              <p id="ef-bq-err-summary" class="hidden rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900 font-medium"></p>
+              <div class="flex items-center justify-between text-[11px] text-slate-500">
+                <span>Saves to IndexedDB after each question</span>
+                <span id="ef-bq-eta" class="font-mono font-semibold text-slate-700">ETA —</span>
+              </div>
+              <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button type="button" id="ef-bq-stop-btn" class="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px] hover:bg-amber-100">Stop After Current</button>
+                <button type="button" id="ef-bq-abort-btn" class="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-[11px] hover:bg-rose-100">Abort Now</button>
+                <button type="button" id="ef-bq-retry-btn" class="hidden px-3 py-1.5 rounded-lg bg-violet-600 text-white font-bold text-[11px] hover:bg-violet-700">Retry Failed</button>
+                <button type="button" id="ef-bq-close-done-btn" class="hidden px-4 py-1.5 rounded-lg bg-slate-900 text-white font-bold text-[11px] hover:bg-slate-800">Done</button>
+              </div>
+            </div>
+          </div>`;
+        document.body.appendChild(wrap);
+        document.getElementById('ef-bq-min-btn')?.addEventListener('click', () => {
+          _bulkState.minimized = true;
+          wrap.classList.add('hidden');
+          renderBulkPill();
+        });
+        const closeSafe = () => {
+          if (_bulkState.running) {
+            _bulkState.minimized = true;
+            wrap.classList.add('hidden');
+            renderBulkPill();
+          } else {
+            _bulkState.minimized = false;
+            _bulkState.hasFinishedResult = false;
+            renderBulkPill();
+            wrap.remove();
+          }
+        };
+        document.getElementById('ef-bq-x-btn')?.addEventListener('click', closeSafe);
+        document.getElementById('ef-bq-close-done-btn')?.addEventListener('click', () => {
+          _bulkState.minimized = false;
+          _bulkState.hasFinishedResult = false;
+          renderBulkPill();
+          wrap.remove();
+        });
+        document.getElementById('ef-bq-stop-btn')?.addEventListener('click', () => {
+          _bulkState.stopAfterCurrent = true;
+          showToast('Stopping after in-flight requests finish…', 'info');
+        });
+        document.getElementById('ef-bq-abort-btn')?.addEventListener('click', () => {
+          _bulkState.stopAfterCurrent = true;
+          try { _bulkState.abortCtrl?.abort('User aborted bulk AI queue'); } catch {}
+          showToast('Aborted bulk AI queue. Finished solutions are safely saved.', 'info');
+        });
+        document.getElementById('ef-bq-retry-btn')?.addEventListener('click', () => {
+          const retryQs = _bulkState.failedItems.map((x) => x.q);
+          if (retryQs.length > 0) runBulkQueue(retryQs, { workers: _bulkState.workers || DEFAULT_WORKERS });
+        });
+        return wrap;
+      }
+
+      function showLiveBulkModal() {
+        _bulkState.minimized = false;
+        const wrap = ensureBulkModalElement({ scopeLabel: _bulkState.scopeLabel });
+        wrap.classList.remove('hidden');
+        document.getElementById('ef-bq-setup')?.classList.add('hidden');
+        document.getElementById('ef-bq-run')?.classList.remove('hidden');
+        paintBulkUiNow();
       }
 
       async function runBulkQueue(targetQs, { workers = DEFAULT_WORKERS, model = '' } = {}) {
@@ -1289,9 +1497,12 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
           ..._bulkState,
           running: true,
           stopAfterCurrent: false,
+          hasFinishedResult: false,
           abortCtrl: new AbortController(),
           items: targetQs.slice(),
           failedItems: [],
+          errorCounts: {},
+          lastErrorMsg: '',
           done: 0,
           ok: 0,
           fail: 0,
@@ -1299,23 +1510,52 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
           workers: effectiveWorkers
         };
 
+        ensureBulkModalElement({ scopeLabel: _bulkState.scopeLabel });
         document.getElementById('ef-bq-setup')?.classList.add('hidden');
         document.getElementById('ef-bq-run')?.classList.remove('hidden');
-        document.getElementById('ef-bq-retry-btn')?.classList.add('hidden');
-        document.getElementById('ef-bq-close-done-btn')?.classList.add('hidden');
-        updateBulkUi();
+        updateBulkUi(true);
 
-        const queue = targetQs.slice();
+        const queue = targetQs.map((q) => ({ q, retries: 0 }));
         const inFlightKeys = new Set();
+        const MAX_RETRIES = 2;
+        const FLUSH_INTERVAL = 120;
         let sinceFlush = 0;
 
         const workerFn = async (workerIdx) => {
           while (!_bulkState.stopAfterCurrent && !_bulkState.abortCtrl?.signal?.aborted) {
-            const qRef = queue.shift();
-            if (!qRef) break;
-            const key = acquireHealthyKey(chosenModel, inFlightKeys) || activeKeys[workerIdx % activeKeys.length];
+            const job = queue.shift();
+            if (!job) break;
+            const qRef = job.q;
+
+            // Wait smoothly if all free keys are momentarily in RPM cooldown (prevents mass-failing 1,000+ Qs!)
+            let key = acquireHealthyKey(chosenModel, inFlightKeys);
+            if (key && getKeyCooldownRemainingMs(key, chosenModel) > 0) {
+              const waitMs = Math.min(25000, getSoonestKeyWaitMs(chosenModel, inFlightKeys));
+              if (waitMs > 500) {
+                _bulkState.lastErrorMsg = `Rate-limited — cooling down ${Math.ceil(waitMs / 1000)}s before resuming…`;
+                updateBulkUi(true);
+                try { await abortableBulkSleep(waitMs, _bulkState.abortCtrl.signal); }
+                catch { break; }
+                _bulkState.lastErrorMsg = '';
+                key = acquireHealthyKey(chosenModel, inFlightKeys) || key;
+              }
+            }
+            if (!key) key = activeKeys[workerIdx % activeKeys.length];
+
+            // Gentle per-key pacing (1.4s min spacing on the same key) to prevent instant 429 bursts
+            const fp = keyFingerprint(key);
+            const lastTs = _keyLastCallTs[fp] || 0;
+            const gapNeeded = 1400 - (Date.now() - lastTs);
+            if (gapNeeded > 0) {
+              try { await abortableBulkSleep(gapNeeded, _bulkState.abortCtrl.signal); }
+              catch { break; }
+            }
+            _keyLastCallTs[fp] = Date.now();
             inFlightKeys.add(key);
+
             const wasStub = Boolean(qRef._isLightStub);
+            const activePracId = state.practiceList?.[state.practiceIndex]?.id || '';
+            const shouldReleaseMem = wasStub && qRef.id !== activePracId;
             try {
               if (wasStub && typeof hydrateQuestionsBatch === 'function') {
                 await hydrateQuestionsBatch([qRef.id]);
@@ -1332,13 +1572,16 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
               qRef.aiTakeaway = res.takeaway || qRef.aiTakeaway || '';
               qRef.aiKeyMismatch = res.keyMismatchNote || '';
               qRef.aiGeneratedAt = Date.now();
+              qRef._hasAiSolution = true;
               if (!qRef.correctAnswer && res.correctAnswer && qRef.type !== 'Subjective') {
                 qRef.correctAnswer = res.correctAnswer;
               }
-              await saveQuestionToDB(qRef);
+              // Non-blocking save: skip repeated category-tree & 18k-item light-index writes inside tight loop!
+              await saveQuestionToDB(qRef, { skipCategories: true, skipLightIndex: true, releaseMemory: shouldReleaseMem });
               _bulkState.ok++;
+              _bulkState.done++;
               sinceFlush++;
-              if (sinceFlush >= 10 && typeof flushQuestionsLightIndexNow === 'function') {
+              if (sinceFlush >= FLUSH_INTERVAL && typeof flushQuestionsLightIndexNow === 'function') {
                 sinceFlush = 0;
                 flushQuestionsLightIndexNow().catch(() => {});
               }
@@ -1346,20 +1589,39 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
               if (err?.name === 'AbortError' || _bulkState.abortCtrl?.signal?.aborted) {
                 break;
               }
-              _bulkState.fail++;
-              _bulkState.failedItems.push({ q: qRef, error: String(err?.message || err) });
+              const msg = String(err?.message || err);
+              const isRetryable = /429|rate|quota|exhausted|resource_exhausted|503|500|502|504|overloaded|timeout|network/i.test(msg)
+                && !/per\s*day|daily|rpd/i.test(msg);
+              if (isRetryable && job.retries < MAX_RETRIES && !_bulkState.stopAfterCurrent) {
+                job.retries++;
+                queue.push(job);
+                _bulkState.lastErrorMsg = `Retrying transient error (${categorizeBulkError(msg)})…`;
+              } else {
+                const cat = categorizeBulkError(msg);
+                _bulkState.errorCounts[cat] = (_bulkState.errorCounts[cat] || 0) + 1;
+                _bulkState.fail++;
+                _bulkState.done++;
+                _bulkState.failedItems.push({ q: qRef, error: msg });
+              }
             } finally {
               inFlightKeys.delete(key);
-              if (wasStub) {
-                // Keep RAM light on 8GB laptops by releasing temporary image blobs
-                qRef.imageDataUrl = '';
-                qRef.paragraphImageDataUrl = '';
-                qRef.solutionImageDataUrl = '';
+              if (shouldReleaseMem) {
+                // Keep RAM light on 8GB laptops by releasing temporary image & solution blobs
+                delete qRef.imageDataUrl;
+                delete qRef.paragraphImageDataUrl;
+                delete qRef.solutionImageDataUrl;
+                delete qRef.answerKeyImageDataUrl;
+                delete qRef.aiSolution;
+                delete qRef.aiShortcut;
+                delete qRef.aiTakeaway;
+                delete qRef.aiKeyMismatch;
+                delete qRef.solution;
                 qRef._isLightStub = true;
               }
-              _bulkState.done++;
-              updateBulkUi();
+              updateBulkUi(false);
             }
+            // Yield back to browser event loop so UI never triggers "Page Unresponsive"
+            await new Promise((r) => setTimeout(r, 0));
           }
         };
 
@@ -1368,90 +1630,56 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
           try { await flushQuestionsLightIndexNow(); } catch {}
         }
         _bulkState.running = false;
-        _bulkState.minimized = false;
-        renderBulkPill();
-        updateBulkUi();
-        document.getElementById('ef-bq-stop-btn')?.classList.add('hidden');
-        document.getElementById('ef-bq-abort-btn')?.classList.add('hidden');
-        document.getElementById('ef-bq-close-done-btn')?.classList.remove('hidden');
-        if (_bulkState.failedItems.length > 0) {
-          const rb = document.getElementById('ef-bq-retry-btn');
-          if (rb) {
-            rb.textContent = `Retry Failed (${_bulkState.failedItems.length})`;
-            rb.classList.remove('hidden');
-          }
-        }
-        showToast(`Bulk AI Solutions finished: ${_bulkState.ok} saved${_bulkState.fail ? `, ${_bulkState.fail} failed` : ''}!`, _bulkState.fail ? 'info' : 'success');
+        _bulkState.hasFinishedResult = true;
+        updateBulkUi(true);
+        const topErr = getTopBulkErrorSummary();
+        showToast(
+          `Bulk AI Solutions finished: ${_bulkState.ok} saved${_bulkState.fail ? `, ${_bulkState.fail} failed${topErr ? ` (${topErr})` : ''}` : ''}!`,
+          _bulkState.fail ? 'info' : 'success'
+        );
       }
 
       async function openBulkAiSolnModal({ questions = [], scopeLabel = 'Selection' } = {}) {
+        // Never destroy or open a blank Setup modal if a Bulk AI queue is already running!
+        if (_bulkState.running) {
+          showLiveBulkModal();
+          return;
+        }
         await loadKeyPoolFromDb();
         document.getElementById('ef-ai-bulk-modal')?.remove();
+        _bulkState.scopeLabel = scopeLabel;
+        _bulkState.hasFinishedResult = false;
+        renderBulkPill();
+
         const allValid = (questions || []).filter((q) => q && q.id);
         const missingOnly = allValid.filter(isQuestionMissingSol);
         const keyCount = getAllKeys().length;
         const initWorkers = getParallelWorkersCount();
 
-        const wrap = document.createElement('div');
-        wrap.id = 'ef-ai-bulk-modal';
-        wrap.className = 'fixed inset-0 z-[94] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-4';
-        wrap.innerHTML = `
-          <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
-            <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <h3 class="text-sm font-bold text-slate-900 truncate">✨ Generate Bulk AI Solutions</h3>
-                <p class="text-[11px] text-slate-500 truncate">${escapeHtml(scopeLabel)}</p>
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                <button type="button" id="ef-bq-min-btn" class="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:bg-slate-100">Minimize</button>
-                <button type="button" id="ef-bq-x-btn" class="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100">&times;</button>
-              </div>
+        const setupHtml = `
+          <div class="rounded-xl bg-violet-50 border border-violet-200 px-3.5 py-2.5 text-[11px] text-violet-900 leading-relaxed">
+            Generates <strong>Detailed step-by-step solutions + Shortcut blocks + diagrams/structures</strong> in 1 call per question. Auto-retries rate limits and saves after every question.
+          </div>
+          <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            <span class="font-semibold text-slate-700">Missing Solutions</span>
+            <span class="font-mono font-bold text-violet-700">${missingOnly.length} / ${allValid.length} Qs</span>
+          </div>
+          <label class="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer select-none">
+            <input id="ef-bq-include-all" type="checkbox" class="rounded border-slate-300 text-violet-600" />
+            <span>Also regenerate questions that already have a solution (${allValid.length} Qs)</span>
+          </label>
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-slate-700">Parallel Workers</span>
+              <span id="ef-bq-w-lbl" class="font-mono font-bold text-violet-700">${Math.min(initWorkers, Math.max(1, keyCount))} active (${keyCount} key${keyCount === 1 ? '' : 's'})</span>
             </div>
-            <div id="ef-bq-setup" class="p-5 space-y-3.5 text-xs">
-              <div class="rounded-xl bg-violet-50 border border-violet-200 px-3.5 py-2.5 text-[11px] text-violet-900 leading-relaxed">
-                Generates <strong>Detailed step-by-step solutions + Shortcut blocks + diagrams/structures</strong> in 1 call per question. Progress saves automatically after every question.
-              </div>
-              <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-                <span class="font-semibold text-slate-700">Missing Solutions</span>
-                <span class="font-mono font-bold text-violet-700">${missingOnly.length} / ${allValid.length} Qs</span>
-              </div>
-              <label class="inline-flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer select-none">
-                <input id="ef-bq-include-all" type="checkbox" class="rounded border-slate-300 text-violet-600" />
-                <span>Also regenerate questions that already have a solution (${allValid.length} Qs)</span>
-              </label>
-              <div class="space-y-1">
-                <div class="flex items-center justify-between">
-                  <span class="font-semibold text-slate-700">Parallel Workers</span>
-                  <span id="ef-bq-w-lbl" class="font-mono font-bold text-violet-700">${Math.min(initWorkers, Math.max(1, keyCount))} active (${keyCount} key${keyCount === 1 ? '' : 's'})</span>
-                </div>
-                <input id="ef-bq-w-slider" type="range" min="1" max="${MAX_WORKERS}" step="1" value="${initWorkers}" class="w-full accent-violet-600" />
-              </div>
-              <div class="flex items-center justify-between pt-1">
-                <button type="button" id="ef-bq-keys-btn" class="text-[11px] font-semibold text-violet-600 hover:text-violet-800 underline">Manage API Key Pool (${keyCount})</button>
-                <button type="button" id="ef-bq-start-btn" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-sm">Start (${missingOnly.length} Qs)</button>
-              </div>
-            </div>
-            <div id="ef-bq-run" class="hidden p-5 space-y-3 text-xs">
-              <div class="flex items-center justify-between">
-                <span id="ef-bq-status" class="font-semibold text-slate-800">Starting…</span>
-                <span id="ef-bq-pct" class="font-mono font-bold text-violet-700">0%</span>
-              </div>
-              <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                <div id="ef-bq-bar" class="h-full bg-gradient-to-r from-violet-600 to-indigo-500 transition-all duration-150" style="width:0%"></div>
-              </div>
-              <div class="flex items-center justify-between text-[11px] text-slate-500">
-                <span>Saves to IndexedDB after each question</span>
-                <span id="ef-bq-eta" class="font-mono font-semibold text-slate-700">ETA —</span>
-              </div>
-              <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button type="button" id="ef-bq-stop-btn" class="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px] hover:bg-amber-100">Stop After Current</button>
-                <button type="button" id="ef-bq-abort-btn" class="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-[11px] hover:bg-rose-100">Abort Now</button>
-                <button type="button" id="ef-bq-retry-btn" class="hidden px-3 py-1.5 rounded-lg bg-violet-600 text-white font-bold text-[11px] hover:bg-violet-700">Retry Failed</button>
-                <button type="button" id="ef-bq-close-done-btn" class="hidden px-4 py-1.5 rounded-lg bg-slate-900 text-white font-bold text-[11px] hover:bg-slate-800">Done</button>
-              </div>
-            </div>
+            <input id="ef-bq-w-slider" type="range" min="1" max="${MAX_WORKERS}" step="1" value="${initWorkers}" class="w-full accent-violet-600" />
+          </div>
+          <div class="flex items-center justify-between pt-1">
+            <button type="button" id="ef-bq-keys-btn" class="text-[11px] font-semibold text-violet-600 hover:text-violet-800 underline">Manage API Key Pool (${keyCount})</button>
+            <button type="button" id="ef-bq-start-btn" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-sm">Start (${missingOnly.length} Qs)</button>
           </div>`;
-        document.body.appendChild(wrap);
+        ensureBulkModalElement({ scopeLabel, setupHtml });
 
         const incAll = document.getElementById('ef-bq-include-all');
         const startBtn = document.getElementById('ef-bq-start-btn');
@@ -1469,35 +1697,6 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
           await saveKeyPoolToDb(getAllKeys(), { workers: w, persistLocal: true });
         });
         document.getElementById('ef-bq-keys-btn')?.addEventListener('click', () => openAiKeyPoolModal());
-        document.getElementById('ef-bq-min-btn')?.addEventListener('click', () => {
-          _bulkState.minimized = true;
-          wrap.classList.add('hidden');
-          renderBulkPill();
-        });
-        const closeSafe = () => {
-          if (_bulkState.running) {
-            _bulkState.minimized = true;
-            wrap.classList.add('hidden');
-            renderBulkPill();
-          } else {
-            wrap.remove();
-          }
-        };
-        document.getElementById('ef-bq-x-btn')?.addEventListener('click', closeSafe);
-        document.getElementById('ef-bq-close-done-btn')?.addEventListener('click', () => wrap.remove());
-        document.getElementById('ef-bq-stop-btn')?.addEventListener('click', () => {
-          _bulkState.stopAfterCurrent = true;
-          showToast('Stopping after in-flight requests finish…', 'info');
-        });
-        document.getElementById('ef-bq-abort-btn')?.addEventListener('click', () => {
-          _bulkState.stopAfterCurrent = true;
-          try { _bulkState.abortCtrl?.abort('User aborted bulk AI queue'); } catch {}
-          showToast('Aborted bulk AI queue. Finished solutions are safely saved.', 'info');
-        });
-        document.getElementById('ef-bq-retry-btn')?.addEventListener('click', () => {
-          const retryQs = _bulkState.failedItems.map((x) => x.q);
-          if (retryQs.length > 0) runBulkQueue(retryQs, { workers: Number(wSlider?.value) || DEFAULT_WORKERS });
-        });
         startBtn?.addEventListener('click', () => {
           const list = incAll?.checked ? allValid : missingOnly;
           if (list.length === 0) {

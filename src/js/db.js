@@ -1503,10 +1503,18 @@
       const hasSolImg = Boolean(stub.solutionImageDataUrl || stub._hasSolImg);
       const hasParaImg = Boolean(stub.paragraphImageDataUrl || stub._hasParaImg);
       const hasAnsKeyImg = Boolean(stub.answerKeyImageDataUrl || stub._hasAnsKeyImg);
+      const hasAiSol = Boolean(String(stub.aiSolution || '').trim() || stub._hasAiSolution);
+      const hasSolText = Boolean(String(stub.solution || '').trim() || stub._hasSolutionText);
       delete stub.imageDataUrl;
       delete stub.solutionImageDataUrl;
       delete stub.paragraphImageDataUrl;
       delete stub.answerKeyImageDataUrl;
+      // v3.3.60: Keep 18k+ question light index tiny & fast (prevent RESULT_CODE_HUNG on save/flush)
+      delete stub.aiSolution;
+      delete stub.aiShortcut;
+      delete stub.aiTakeaway;
+      delete stub.aiKeyMismatch;
+      delete stub.solution;
       if (Array.isArray(stub.extraImages) && stub.extraImages.length > 0) {
         stub._hasExtraImages = true;
         delete stub.extraImages;
@@ -1516,6 +1524,8 @@
       stub._hasSolImg = hasSolImg;
       stub._hasParaImg = hasParaImg;
       stub._hasAnsKeyImg = hasAnsKeyImg;
+      stub._hasAiSolution = hasAiSol;
+      stub._hasSolutionText = hasSolText;
       return stub;
     }
 
@@ -1702,21 +1712,37 @@
     }
 
     let _lightIndexSaveTimer = null;
+    let _lightIndexFlushPromise = null;
+    let _lightIndexFlushDirty = false;
     async function flushQuestionsLightIndexNow() {
       if (storageMode !== 'indexeddb' || !state.dbHydrated) return;
       clearTimeout(_lightIndexSaveTimer);
       _lightIndexSaveTimer = null;
-      try {
-        const stubs = (state.questions || []).map(toLightQuestionStub);
-        await idbPut('meta', { key: 'questions_light_index_v1', value: stubs });
-      } catch {}
+      if (_lightIndexFlushPromise) {
+        _lightIndexFlushDirty = true;
+        return _lightIndexFlushPromise;
+      }
+      _lightIndexFlushPromise = (async () => {
+        do {
+          _lightIndexFlushDirty = false;
+          try {
+            const qs = state.questions || [];
+            const stubs = new Array(qs.length);
+            for (let i = 0; i < qs.length; i++) stubs[i] = toLightQuestionStub(qs[i]);
+            await idbPut('meta', { key: 'questions_light_index_v1', value: stubs });
+          } catch {}
+        } while (_lightIndexFlushDirty);
+      })().finally(() => {
+        _lightIndexFlushPromise = null;
+      });
+      return _lightIndexFlushPromise;
     }
     function scheduleSaveQuestionsLightIndex() {
       if (storageMode !== 'indexeddb' || !state.dbHydrated) return;
       clearTimeout(_lightIndexSaveTimer);
       _lightIndexSaveTimer = setTimeout(() => {
         flushQuestionsLightIndexNow().catch(() => {});
-      }, 1200);
+      }, 2500);
     }
 
     const _inflightHydrations = new Map();
@@ -1748,10 +1774,17 @@
           q._hasSolImg = Boolean(q.solutionImageDataUrl || q._hasSolImg);
           q._hasParaImg = Boolean(q.paragraphImageDataUrl || q._hasParaImg);
           q._hasAnsKeyImg = Boolean(q.answerKeyImageDataUrl || q._hasAnsKeyImg);
+          q._hasAiSolution = Boolean(String(q.aiSolution || '').trim() || q._hasAiSolution);
+          q._hasSolutionText = Boolean(String(q.solution || '').trim() || q._hasSolutionText);
           delete q.imageDataUrl;
           delete q.solutionImageDataUrl;
           delete q.paragraphImageDataUrl;
           delete q.answerKeyImageDataUrl;
+          delete q.aiSolution;
+          delete q.aiShortcut;
+          delete q.aiTakeaway;
+          delete q.aiKeyMismatch;
+          delete q.solution;
           q._isLightStub = true;
         }
         _hydratedQOrder.delete(id);
@@ -1797,6 +1830,14 @@
                   if (full.solutionPdfId && !cur.solutionPdfId) cur.solutionPdfId = full.solutionPdfId;
                   if (full.pageNum && !cur.pageNum) cur.pageNum = full.pageNum;
                   if (full.solutionPageNum && !cur.solutionPageNum) cur.solutionPageNum = full.solutionPageNum;
+                  if (full.solution) cur.solution = full.solution;
+                  if (full.aiSolution) cur.aiSolution = full.aiSolution;
+                  if (full.aiShortcut) cur.aiShortcut = full.aiShortcut;
+                  if (full.aiTakeaway) cur.aiTakeaway = full.aiTakeaway;
+                  if (full.aiKeyMismatch) cur.aiKeyMismatch = full.aiKeyMismatch;
+                  if (full.aiGeneratedAt && !cur.aiGeneratedAt) cur.aiGeneratedAt = full.aiGeneratedAt;
+                  cur._hasAiSolution = Boolean(String(full.aiSolution || cur.aiSolution || '').trim());
+                  cur._hasSolutionText = Boolean(String(full.solution || cur.solution || '').trim());
                   cur._hasImage = Boolean(full.imageDataUrl);
                   cur._missingImageInDb = !full.imageDataUrl && !String(cur.text || full.text || '').trim();
                   cur._isLightStub = false;
@@ -2636,8 +2677,10 @@
       }
     }
 
-    async function saveQuestionToDB(q) {
-      registerCategoryPath(q.subject, q.topic, q.module, q.exercise);
+    async function saveQuestionToDB(q, opts = {}) {
+      const skipCategories = Boolean(opts && opts.skipCategories);
+      const skipLightIndex = Boolean(opts && opts.skipLightIndex);
+      if (!skipCategories) registerCategoryPath(q.subject, q.topic, q.module, q.exercise);
       let recToSave = q;
       if (q && q._isLightStub && storageMode === 'indexeddb') {
         const existingFull = await idbGet('questions', q.id);
@@ -2647,6 +2690,10 @@
           if (existingFull.solutionImageDataUrl && !recToSave.solutionImageDataUrl) recToSave.solutionImageDataUrl = existingFull.solutionImageDataUrl;
           if (existingFull.paragraphImageDataUrl && !recToSave.paragraphImageDataUrl) recToSave.paragraphImageDataUrl = existingFull.paragraphImageDataUrl;
           if (existingFull.answerKeyImageDataUrl && !recToSave.answerKeyImageDataUrl) recToSave.answerKeyImageDataUrl = existingFull.answerKeyImageDataUrl;
+          if (existingFull.aiSolution && !recToSave.aiSolution) recToSave.aiSolution = existingFull.aiSolution;
+          if (existingFull.aiShortcut && !recToSave.aiShortcut) recToSave.aiShortcut = existingFull.aiShortcut;
+          if (existingFull.aiTakeaway && !recToSave.aiTakeaway) recToSave.aiTakeaway = existingFull.aiTakeaway;
+          if (existingFull.solution && !recToSave.solution) recToSave.solution = existingFull.solution;
           if (Array.isArray(existingFull.extraImages) && existingFull.extraImages.length > 0 && (!Array.isArray(recToSave.extraImages) || recToSave.extraImages.length === 0)) {
             recToSave.extraImages = existingFull.extraImages;
           }
@@ -2654,13 +2701,40 @@
         }
       }
       await idbPut('questions', recToSave);
-      const memRec = (storageMode === 'indexeddb') ? toLightQuestionStub(recToSave) : recToSave;
-      const idx = state.questions.findIndex((item) => item.id === recToSave.id);
-      if (idx >= 0) state.questions[idx] = memRec;
-      else state.questions.push(memRec);
-      _hydratedQOrder.delete(recToSave.id);
-      await saveCategoriesToDB();
-      scheduleSaveQuestionsLightIndex();
+      const memRec = (storageMode === 'indexeddb' && opts?.releaseMemory) ? toLightQuestionStub(recToSave) : recToSave;
+      const existingRef = getQuestionByIdFast(recToSave.id);
+      if (existingRef && typeof existingRef === 'object') {
+        // O(1) in-place update avoids linear scan over 18,000+ questions
+        if (storageMode === 'indexeddb' && opts?.releaseMemory) {
+          Object.assign(existingRef, memRec);
+          delete existingRef.imageDataUrl;
+          delete existingRef.solutionImageDataUrl;
+          delete existingRef.paragraphImageDataUrl;
+          delete existingRef.answerKeyImageDataUrl;
+          delete existingRef.aiSolution;
+          delete existingRef.aiShortcut;
+          delete existingRef.aiTakeaway;
+          delete existingRef.aiKeyMismatch;
+          delete existingRef.solution;
+        } else {
+          Object.assign(existingRef, {
+            ...recToSave,
+            _hasImage: Boolean(recToSave.imageDataUrl || existingRef._hasImage),
+            _hasSolImg: Boolean(recToSave.solutionImageDataUrl || existingRef._hasSolImg),
+            _hasParaImg: Boolean(recToSave.paragraphImageDataUrl || existingRef._hasParaImg),
+            _hasAnsKeyImg: Boolean(recToSave.answerKeyImageDataUrl || existingRef._hasAnsKeyImg),
+            _hasAiSolution: Boolean(String(recToSave.aiSolution || '').trim() || existingRef._hasAiSolution),
+            _hasSolutionText: Boolean(String(recToSave.solution || '').trim() || existingRef._hasSolutionText)
+          });
+        }
+      } else {
+        state.questions.push(storageMode === 'indexeddb' ? toLightQuestionStub(recToSave) : recToSave);
+        _efQMapSig = '';
+      }
+      if (!opts?.releaseMemory && !recToSave._isLightStub) _touchHydratedQ(recToSave.id);
+      else _hydratedQOrder.delete(recToSave.id);
+      if (!skipCategories) await saveCategoriesToDB();
+      if (!skipLightIndex) scheduleSaveQuestionsLightIndex();
     }
 
     async function deleteQuestionFromDB(id, opts = {}) {

@@ -160,9 +160,33 @@
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         throw new Error('You are currently offline. Connect to the internet to use Gemini AI.');
       }
-      // v3.3.44 Active Free-Tier Vision Fallback Chain + Per-Model Rate-Limit Cooldown Memory
+      // v3.3.60 Per-key model cooldown memory (prevents 1 key's 429 from poisoning all other keys in a pool)
+      if (!state._keyModelCooldownUntil) state._keyModelCooldownUntil = {};
       if (!state._modelCooldownUntil) state._modelCooldownUntil = {};
-      const primary = state._lastHealthyGeminiModel || preferredModel;
+      const _mkKeyFp = (rawKey) => {
+        const s = String(rawKey || '').trim();
+        let h = 2166136261;
+        for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return 'k_' + ((h >>> 0).toString(16).padStart(8, '0'));
+      };
+      const keyFp = _mkKeyFp(apiKey);
+      const getModelCooldownUntil = (m) => {
+        const perKey = state._keyModelCooldownUntil[`${keyFp}::${m}`] || 0;
+        const globalCd = callOpts?.perKeyCooldown === false ? (state._modelCooldownUntil[m] || 0) : 0;
+        return Math.max(perKey, globalCd);
+      };
+      const setModelCooldownUntil = (m, untilTs) => {
+        state._keyModelCooldownUntil[`${keyFp}::${m}`] = untilTs;
+        if (callOpts?.perKeyCooldown === false) state._modelCooldownUntil[m] = untilTs;
+      };
+      const clearModelCooldown = (m) => {
+        delete state._keyModelCooldownUntil[`${keyFp}::${m}`];
+        if (callOpts?.perKeyCooldown === false) delete state._modelCooldownUntil[m];
+      };
+      const primary = (callOpts?.perKeyCooldown === false ? state._lastHealthyGeminiModel : '') || preferredModel;
       const rawCandidates = Array.from(new Set([
         primary,
         preferredModel,
@@ -174,7 +198,7 @@
         'gemini-3.1-flash-lite'
       ].filter((m) => m && !/gemini-2\.0|gemini-2\.5-pro/i.test(m))));
       const nowTs = Date.now();
-      const nonCooled = rawCandidates.filter((m) => (state._modelCooldownUntil[m] || 0) <= nowTs);
+      const nonCooled = rawCandidates.filter((m) => getModelCooldownUntil(m) <= nowTs);
       const candidates = nonCooled.length > 0 ? nonCooled : rawCandidates.slice(0, 2);
 
       // Adaptive RPM Pacing: skip global gap when parallel multi-key workers hold distinct keys
@@ -214,7 +238,7 @@
             if (ctrl && batchSignal) batchSignal.removeEventListener('abort', onBatchAbort);
             if (resp.ok) {
               state._lastHealthyGeminiModel = mdl;
-              delete state._modelCooldownUntil[mdl];
+              clearModelCooldown(mdl);
               return await resp.json();
             }
 
@@ -238,8 +262,15 @@
 
             if (isRateLimit) {
               rateLimitHits++;
-              state._modelCooldownUntil[mdl] = Date.now() + Math.min(60000, Math.max(15000, Math.ceil((retrySec || 25) * 1000)));
+              const isDailyLimit = /per\s*day|daily|rpd/i.test(msg);
+              const cdMs = isDailyLimit ? Math.max(600000, Math.ceil((retrySec || 600) * 1000)) : Math.min(65000, Math.max(15000, Math.ceil((retrySec || 25) * 1000)));
+              setModelCooldownUntil(mdl, Date.now() + cdMs);
               lastErr.isQuotaExhausted = true;
+              lastErr.isDailyQuota = isDailyLimit;
+              lastErr.retryAfterMs = cdMs;
+              if (callOpts?.singleModelOnly) {
+                throw lastErr;
+              }
               if (mIdx < candidates.length - 1) {
                 window.logAiDebug?.('ai_rotate', `${mdl} HTTP ${resp.status} rate-limited -> rotating to ${candidates[mIdx + 1]}`);
                 if (typeof onStatus === 'function') onStatus(`${mdl} rate-limited — switching to ${candidates[mIdx + 1]}...`);

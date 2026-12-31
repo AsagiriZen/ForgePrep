@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.59 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.60 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.59</span>'), 'Sidebar version badge must be v3.3.59');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.59';"), 'CURRENT_APP_VERSION must be v3.3.59');
-  assert.ok(html.includes("appVersion: 'v3.3.59'"), 'appVersion fields must be v3.3.59');
-  assert.ok(html.includes('Using cached v3.3.59.'), 'Offline fallback toast must be v3.3.59');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.59';"), 'sw.js CACHE_NAME must match v3.3.59 in lockstep');
+  assert.ok(html.includes('>v3.3.60</span>'), 'Sidebar version badge must be v3.3.60');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.60';"), 'CURRENT_APP_VERSION must be v3.3.60');
+  assert.ok(html.includes("appVersion: 'v3.3.60'"), 'appVersion fields must be v3.3.60');
+  assert.ok(html.includes('Using cached v3.3.60.'), 'Offline fallback toast must be v3.3.60');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.60';"), 'sw.js CACHE_NAME must match v3.3.60 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1172,6 +1172,30 @@ test('v3.3.59 Behavioral check: corrupted JSON LaTeX escapes, \\xrightarrow, H_2
   assert.ok(!h2.includes('\\tan\\theta'), `Must render all \\tan\\theta expressions, got: ${h2}`);
   assert.ok(!/<div class="ef-sol-eq">\s*<\/div>/.test(h2), 'Must never render empty equation boxes');
   assert.ok((h2.match(/class="ef-sol-eq"/g) || []).length === 4, `Expected exactly 4 equation boxes, got ${(h2.match(/class="ef-sol-eq"/g) || []).length}`);
+});
+
+test('v3.3.60 Bulk AI stability: per-key cooldown, slim light stubs, coalesced flush, auto-retry & live minimized pill restore', () => {
+  const aiVision = fs.readFileSync(path.join(ROOT, 'src/js/ai_vision.js'), 'utf8');
+  const db = fs.readFileSync(path.join(ROOT, 'src/js/db.js'), 'utf8');
+  const studio = fs.readFileSync(path.join(ROOT, 'src/js/ai_soln_studio.js'), 'utf8');
+
+  // 1. Per-key model cooldown isolation (1 key's 429 never poisons other keys)
+  assert.ok(aiVision.includes('state._keyModelCooldownUntil[`${keyFp}::${m}`]') && aiVision.includes('clearModelCooldown(mdl)'), 'callGeminiWithRetryAndFallback must isolate model cooldowns per API key');
+
+  // 2. Slim light stubs & O(1) coalesced saves for 18k+ question banks
+  assert.ok(db.includes('stub._hasAiSolution = hasAiSol;') && db.includes('delete stub.aiSolution;'), 'toLightQuestionStub must strip bulky AI/solution text while preserving _hasAiSolution/_hasSolutionText flags');
+  assert.ok(db.includes('if (full.aiSolution) cur.aiSolution = full.aiSolution;') && db.includes('if (full.solution) cur.solution = full.solution;'), 'hydrateQuestionsBatch must restore aiSolution and solution from IndexedDB');
+  assert.ok(db.includes('if (_lightIndexFlushPromise)') && db.includes('_lightIndexFlushDirty = true;'), 'flushQuestionsLightIndexNow must coalesce concurrent flushes');
+  assert.ok(db.includes('const skipCategories = Boolean(opts && opts.skipCategories);') && db.includes('const existingRef = getQuestionByIdFast(recToSave.id);'), 'saveQuestionToDB must use O(1) lookup and support non-blocking bulk options');
+
+  // 3. Bulk AI queue pacing, cooldown wait, auto-retry & error breakdown
+  assert.ok(studio.includes('const MAX_RETRIES = 2;') && studio.includes('const FLUSH_INTERVAL = 120;') && studio.includes('getSoonestKeyWaitMs'), 'runBulkQueue must wait on RPM cooldown, auto-retry transient/429 errors, and flush every 120 saves');
+  assert.ok(studio.includes('saveQuestionToDB(qRef, { skipCategories: true, skipLightIndex: true, releaseMemory: shouldReleaseMem })'), 'runBulkQueue must use non-blocking bulk save flags');
+  assert.ok(studio.includes('categorizeBulkError') && studio.includes('id="ef-bq-err-summary"'), 'Bulk modal must surface live error summary');
+
+  // 4. Minimized pill ALWAYS restores live progress modal (never opens blank setup page)
+  assert.ok(studio.includes('function showLiveBulkModal()') && studio.includes('if (_bulkState.running) {\n          showLiveBulkModal();\n          return;\n        }'), 'openBulkAiSolnModal and minimized pill must restore the live active progress modal');
+  assert.ok(studio.includes('(_bulkState.running || _bulkState.hasFinishedResult) && _bulkState.minimized'), 'Minimized pill must remain clickable if a run finishes while minimized');
 });
 
 async function runBehavioralChecks() {
