@@ -1248,6 +1248,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
 
       function categorizeBulkError(errMsg) {
         const s = String(errMsg || 'Unknown error');
+        if (/no\s+longer\s+available|deprecated|not\s+found|retired/i.test(s)) return 'Model unavailable for key (auto-skipped)';
         if (/429|rate|quota|exhausted|resource_exhausted/i.test(s)) {
           return /per\s*day|daily|rpd/i.test(s) ? 'Daily quota exhausted (RPD)' : 'Rate limit (HTTP 429 RPM)';
         }
@@ -1590,8 +1591,10 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
                 break;
               }
               const msg = String(err?.message || err);
-              const isRetryable = /429|rate|quota|exhausted|resource_exhausted|503|500|502|504|overloaded|timeout|network/i.test(msg)
-                && !/per\s*day|daily|rpd/i.test(msg);
+              const isRetryable = (
+                Boolean(err?.isModelUnavailable) ||
+                /429|rate|quota|exhausted|resource_exhausted|503|500|502|504|overloaded|timeout|network/i.test(msg)
+              ) && !/per\s*day|daily|rpd/i.test(msg);
               if (isRetryable && job.retries < MAX_RETRIES && !_bulkState.stopAfterCurrent) {
                 job.retries++;
                 queue.push(job);

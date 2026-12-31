@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.61 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.62 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.61</span>'), 'Sidebar version badge must be v3.3.61');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.61';"), 'CURRENT_APP_VERSION must be v3.3.61');
-  assert.ok(html.includes("appVersion: 'v3.3.61'"), 'appVersion fields must be v3.3.61');
-  assert.ok(html.includes('Using cached v3.3.61.'), 'Offline fallback toast must be v3.3.61');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.61';"), 'sw.js CACHE_NAME must match v3.3.61 in lockstep');
+  assert.ok(html.includes('>v3.3.62</span>'), 'Sidebar version badge must be v3.3.62');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.62';"), 'CURRENT_APP_VERSION must be v3.3.62');
+  assert.ok(html.includes("appVersion: 'v3.3.62'"), 'appVersion fields must be v3.3.62');
+  assert.ok(html.includes('Using cached v3.3.62.'), 'Offline fallback toast must be v3.3.62');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.62';"), 'sw.js CACHE_NAME must match v3.3.62 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1203,6 +1203,14 @@ test('v3.3.61 Practice Mode prevents infinite Loading question hydration loop', 
   assert.ok(pm.includes('function loadPracticeQuestion(loadOpts = {})'), 'loadPracticeQuestion must accept loadOpts');
   assert.ok(pm.includes('const liveQ = getQuestionByIdFast(q.id);'), 'loadPracticeQuestion must re-sync stale detached practiceList refs');
   assert.ok(pm.includes('!loadOpts?.skipHydrateRetry') && pm.includes('loadPracticeQuestion({ skipHydrateRetry: true });'), 'loadPracticeQuestion must guard against infinite hydrateQuestionsBatch recursion');
+});
+
+test('v3.3.62 Per-key deprecated/unavailable model auto-blacklist skips gemini-2.5-flash on new keys', () => {
+  const aiVision = fs.readFileSync(path.join(ROOT, 'src/js/ai_vision.js'), 'utf8');
+  const studio = fs.readFileSync(path.join(ROOT, 'src/js/ai_soln_studio.js'), 'utf8');
+  assert.ok(aiVision.includes('state._keyBlockedModels') && aiVision.includes('blockModelForKey(mdl)'), 'Must blacklist deprecated/unavailable models per key for the session');
+  assert.ok(aiVision.includes('no\\s+longer\\s+available') && aiVision.includes('if (!lastRateLimitErr) lastErr = goneErr;'), 'Must detect "no longer available" and never overwrite a real 429 rate-limit error');
+  assert.ok(studio.includes('Model unavailable for key (auto-skipped)') && studio.includes('Boolean(err?.isModelUnavailable)'), 'Bulk queue must label unavailable model errors and retry on a different key');
 });
 
 async function runBehavioralChecks() {

@@ -186,20 +186,29 @@
         delete state._keyModelCooldownUntil[`${keyFp}::${m}`];
         if (callOpts?.perKeyCooldown === false) delete state._modelCooldownUntil[m];
       };
+      // v3.3.62 Per-key blocked/deprecated model memory (prevents "gemini-2.5-flash is no longer available to new users" from failing jobs)
+      if (!state._keyBlockedModels) state._keyBlockedModels = {};
+      const isModelBlockedForKey = (m) => Boolean(state._keyBlockedModels[`${keyFp}::${m}`]);
+      const blockModelForKey = (m) => { state._keyBlockedModels[`${keyFp}::${m}`] = true; };
       const primary = (callOpts?.perKeyCooldown === false ? state._lastHealthyGeminiModel : '') || preferredModel;
       const rawCandidates = Array.from(new Set([
         primary,
         preferredModel,
         ...(state.workingGeminiModels || []),
         'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
         'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         'gemini-3.6-flash',
-        'gemini-3.1-flash-lite'
-      ].filter((m) => m && !/gemini-2\.0|gemini-2\.5-pro/i.test(m))));
+        'gemini-2.5-flash'
+      ].filter((m) => m && !/gemini-2\.0|gemini-2\.5-pro/i.test(m) && !isModelBlockedForKey(m))));
       const nowTs = Date.now();
       const nonCooled = rawCandidates.filter((m) => getModelCooldownUntil(m) <= nowTs);
       const candidates = nonCooled.length > 0 ? nonCooled : rawCandidates.slice(0, 2);
+      if (candidates.length === 0) {
+        const noMdlErr = new Error('All candidate Gemini models are unavailable for this API key.');
+        noMdlErr.isModelUnavailable = true;
+        throw noMdlErr;
+      }
 
       // Adaptive RPM Pacing: skip global gap when parallel multi-key workers hold distinct keys
       if (!callOpts?.skipGlobalGap) {
@@ -212,6 +221,7 @@
 
       const backoffMs = [1500, 3500];
       let lastErr = new Error('No Gemini model responded.');
+      let lastRateLimitErr = null;
       let rateLimitHits = 0;
       for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
         if (window._efAbortBatchNow || batchSignal?.aborted) {
@@ -250,6 +260,17 @@
               payloadBody = strippedBody;
               continue;
             }
+            const isModelGone = resp.status === 404 ||
+              /no\s+longer\s+available|not\s+found|deprecated|does\s+not\s+exist|not\s+supported\s+for\s+generateContent|retired/i.test(msg);
+            if (isModelGone) {
+              blockModelForKey(mdl);
+              const goneErr = new Error(msg);
+              goneErr.isModelUnavailable = true;
+              // Never overwrite a real rate-limit error with a permanently retired/deprecated fallback model error
+              if (!lastRateLimitErr) lastErr = goneErr;
+              window.logAiDebug?.('ai_block_model', `${mdl} unavailable for key ${keyFp} (${msg}) — skipped for session`);
+              break;
+            }
             lastErr = new Error(msg);
             const isRateLimit = resp.status === 429 || /rate|quota|exhausted|resource_exhausted/i.test(msg);
             const isTransient = resp.status === 503 || isRateLimit || (resp.status >= 500 && resp.status <= 504) ||
@@ -268,6 +289,7 @@
               lastErr.isQuotaExhausted = true;
               lastErr.isDailyQuota = isDailyLimit;
               lastErr.retryAfterMs = cdMs;
+              lastRateLimitErr = lastErr;
               if (callOpts?.singleModelOnly) {
                 throw lastErr;
               }

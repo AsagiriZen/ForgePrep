@@ -206,7 +206,7 @@
           await loadJsonLayoutProfiles();
           if (typeof showToast === 'function') showToast('Checked for updates & refreshed offline shell + JSON profiles!', 'success');
         } catch {
-          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.61.', 'info');
+          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.62.', 'info');
         }
       }
 
@@ -590,7 +590,7 @@
         const safePack = {
           format: 'forgeprep-test-pack',
           schemaVersion: 1,
-          appVersion: 'v3.3.61',
+          appVersion: 'v3.3.62',
           exportedAt: new Date().toISOString(),
           title: title || 'ForgePrep Test Pack',
           questions: qs.map((q) => {

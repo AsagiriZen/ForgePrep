@@ -1679,7 +1679,7 @@
           <div class="sidebar-label leading-tight truncate">
             <div class="flex items-center gap-1.5">
               <span class="font-black text-slate-900 text-[17px] tracking-tight leading-none">ForgePrep</span>
-              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.61</span>
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 leading-none shrink-0">v3.3.62</span>
             </div>
             <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 mt-0.5 block">PDF2CBT Studio</span>
           </div>
@@ -14720,7 +14720,7 @@
           return;
         }
         const clientPayloadStr = JSON.stringify({
-          appVersion: 'v3.3.61',
+          appVersion: 'v3.3.62',
           issueType: issueMeta.issueType,
           affectedQuestions: issueMeta.affectedQuestions,
           userNote: issueMeta.userNote,
@@ -21945,20 +21945,29 @@ Format the "solution" with clear numbered steps (Step 1, Step 2, ...) and a fina
         delete state._keyModelCooldownUntil[`${keyFp}::${m}`];
         if (callOpts?.perKeyCooldown === false) delete state._modelCooldownUntil[m];
       };
+      // v3.3.62 Per-key blocked/deprecated model memory (prevents "gemini-2.5-flash is no longer available to new users" from failing jobs)
+      if (!state._keyBlockedModels) state._keyBlockedModels = {};
+      const isModelBlockedForKey = (m) => Boolean(state._keyBlockedModels[`${keyFp}::${m}`]);
+      const blockModelForKey = (m) => { state._keyBlockedModels[`${keyFp}::${m}`] = true; };
       const primary = (callOpts?.perKeyCooldown === false ? state._lastHealthyGeminiModel : '') || preferredModel;
       const rawCandidates = Array.from(new Set([
         primary,
         preferredModel,
         ...(state.workingGeminiModels || []),
         'gemini-2.5-flash-lite',
-        'gemini-2.5-flash',
         'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         'gemini-3.6-flash',
-        'gemini-3.1-flash-lite'
-      ].filter((m) => m && !/gemini-2\.0|gemini-2\.5-pro/i.test(m))));
+        'gemini-2.5-flash'
+      ].filter((m) => m && !/gemini-2\.0|gemini-2\.5-pro/i.test(m) && !isModelBlockedForKey(m))));
       const nowTs = Date.now();
       const nonCooled = rawCandidates.filter((m) => getModelCooldownUntil(m) <= nowTs);
       const candidates = nonCooled.length > 0 ? nonCooled : rawCandidates.slice(0, 2);
+      if (candidates.length === 0) {
+        const noMdlErr = new Error('All candidate Gemini models are unavailable for this API key.');
+        noMdlErr.isModelUnavailable = true;
+        throw noMdlErr;
+      }
 
       // Adaptive RPM Pacing: skip global gap when parallel multi-key workers hold distinct keys
       if (!callOpts?.skipGlobalGap) {
@@ -21971,6 +21980,7 @@ Format the "solution" with clear numbered steps (Step 1, Step 2, ...) and a fina
 
       const backoffMs = [1500, 3500];
       let lastErr = new Error('No Gemini model responded.');
+      let lastRateLimitErr = null;
       let rateLimitHits = 0;
       for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
         if (window._efAbortBatchNow || batchSignal?.aborted) {
@@ -22009,6 +22019,17 @@ Format the "solution" with clear numbered steps (Step 1, Step 2, ...) and a fina
               payloadBody = strippedBody;
               continue;
             }
+            const isModelGone = resp.status === 404 ||
+              /no\s+longer\s+available|not\s+found|deprecated|does\s+not\s+exist|not\s+supported\s+for\s+generateContent|retired/i.test(msg);
+            if (isModelGone) {
+              blockModelForKey(mdl);
+              const goneErr = new Error(msg);
+              goneErr.isModelUnavailable = true;
+              // Never overwrite a real rate-limit error with a permanently retired/deprecated fallback model error
+              if (!lastRateLimitErr) lastErr = goneErr;
+              window.logAiDebug?.('ai_block_model', `${mdl} unavailable for key ${keyFp} (${msg}) — skipped for session`);
+              break;
+            }
             lastErr = new Error(msg);
             const isRateLimit = resp.status === 429 || /rate|quota|exhausted|resource_exhausted/i.test(msg);
             const isTransient = resp.status === 503 || isRateLimit || (resp.status >= 500 && resp.status <= 504) ||
@@ -22027,6 +22048,7 @@ Format the "solution" with clear numbered steps (Step 1, Step 2, ...) and a fina
               lastErr.isQuotaExhausted = true;
               lastErr.isDailyQuota = isDailyLimit;
               lastErr.retryAfterMs = cdMs;
+              lastRateLimitErr = lastErr;
               if (callOpts?.singleModelOnly) {
                 throw lastErr;
               }
@@ -24204,6 +24226,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
 
       function categorizeBulkError(errMsg) {
         const s = String(errMsg || 'Unknown error');
+        if (/no\s+longer\s+available|deprecated|not\s+found|retired/i.test(s)) return 'Model unavailable for key (auto-skipped)';
         if (/429|rate|quota|exhausted|resource_exhausted/i.test(s)) {
           return /per\s*day|daily|rpd/i.test(s) ? 'Daily quota exhausted (RPD)' : 'Rate limit (HTTP 429 RPM)';
         }
@@ -24546,8 +24569,10 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
                 break;
               }
               const msg = String(err?.message || err);
-              const isRetryable = /429|rate|quota|exhausted|resource_exhausted|503|500|502|504|overloaded|timeout|network/i.test(msg)
-                && !/per\s*day|daily|rpd/i.test(msg);
+              const isRetryable = (
+                Boolean(err?.isModelUnavailable) ||
+                /429|rate|quota|exhausted|resource_exhausted|503|500|502|504|overloaded|timeout|network/i.test(msg)
+              ) && !/per\s*day|daily|rpd/i.test(msg);
               if (isRetryable && job.retries < MAX_RETRIES && !_bulkState.stopAfterCurrent) {
                 job.retries++;
                 queue.push(job);
@@ -35693,7 +35718,7 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         const base = storageMode === 'indexeddb' ? 'IndexedDB Active' : 'Local Storage';
         el.textContent = navigator.onLine ? base : `${base} (Offline)`;
       };
-      const CURRENT_APP_VERSION = 'v3.3.61';
+      const CURRENT_APP_VERSION = 'v3.3.62';
       let _updateCheckInFlight = false;
       const checkForAppUpdate = async (silent = true) => {
         if (!navigator.onLine || _updateCheckInFlight) return;
@@ -44115,7 +44140,7 @@ Return an entry for EVERY item in the batch.`;
           await loadJsonLayoutProfiles();
           if (typeof showToast === 'function') showToast('Checked for updates & refreshed offline shell + JSON profiles!', 'success');
         } catch {
-          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.61.', 'info');
+          if (typeof showToast === 'function') showToast('Could not reach update server. Using cached v3.3.62.', 'info');
         }
       }
 
@@ -44499,7 +44524,7 @@ Return an entry for EVERY item in the batch.`;
         const safePack = {
           format: 'forgeprep-test-pack',
           schemaVersion: 1,
-          appVersion: 'v3.3.61',
+          appVersion: 'v3.3.62',
           exportedAt: new Date().toISOString(),
           title: title || 'ForgePrep Test Pack',
           questions: qs.map((q) => {
