@@ -369,8 +369,128 @@
     html.dark-mode #practice-container .practice-opt-btn.border-rose-500 { background-color: rgba(244, 63, 94, 0.16) !important; border-color: #f43f5e !important; }
     html.dark-mode #practice-container .practice-opt-btn.border-blue-600 { background-color: rgba(37, 99, 235, 0.2) !important; border-color: #3b82f6 !important; }
 
-    /* Keep cropped question/solution images crisp on white paper background */
-    html.dark-mode img { background-color: #ffffff; }
+    /* Keep cropped question/solution images crisp on white paper background (exclude AI vector diagrams) */
+    html.dark-mode img:not(.ef-ai-diagram-img) { background-color: #ffffff; }
+    html.dark-mode img.ef-ai-diagram-img { background-color: transparent !important; }
+
+    /* Textbook-clean AI & Worked Solution Typography (readable size, generous spacing) */
+    .ef-sol-body {
+      color: #1e293b;
+      font-size: 0.906rem;
+      line-height: 1.72;
+      word-break: break-word;
+    }
+    .ef-sol-body > .ef-sol-p {
+      margin: 0 0 0.72rem 0;
+    }
+    .ef-sol-body > .ef-sol-p:last-child {
+      margin-bottom: 0;
+    }
+    .ef-sol-body > .ef-sol-step {
+      margin-top: 0.9rem;
+    }
+    .ef-sol-body > .ef-sol-step:first-child {
+      margin-top: 0;
+    }
+    .ef-sol-eq {
+      margin: 0.75rem 0;
+      padding: 0.55rem 0.9rem;
+      border-radius: 0.65rem;
+      background-color: rgba(255, 255, 255, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      font-size: 1.02rem;
+      line-height: 1.7;
+      text-align: center;
+      overflow-x: auto;
+    }
+    .ef-tex-math {
+      font-family: Georgia, "Cambria Math", "Times New Roman", serif;
+      padding: 0 0.08rem;
+      letter-spacing: 0.01em;
+    }
+    .ef-tex-frac {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      vertical-align: middle;
+      margin: 0 0.16rem;
+      line-height: 1.15;
+      font-size: 0.88em;
+    }
+    .ef-tex-frac > .ef-tex-num {
+      border-bottom: 1.25px solid currentColor;
+      padding: 0 0.2rem 0.08rem 0.2rem;
+    }
+    .ef-tex-frac > .ef-tex-den {
+      padding: 0.08rem 0.2rem 0 0.2rem;
+    }
+    .ef-tex-vec, .ef-tex-hat, .ef-tex-bar {
+      position: relative;
+      display: inline-block;
+      padding-top: 0.18em;
+      line-height: 1.05;
+    }
+    .ef-tex-vec::before {
+      content: "→";
+      position: absolute;
+      top: -0.44em;
+      left: 50%;
+      transform: translateX(-50%) scaleX(0.85);
+      font-size: 0.68em;
+      line-height: 1;
+    }
+    .ef-tex-hat::before {
+      content: "^";
+      position: absolute;
+      top: -0.34em;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 0.78em;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .ef-tex-bar {
+      border-top: 1.25px solid currentColor;
+      padding-top: 0.02em;
+    }
+    .ef-tex-sqrt {
+      display: inline-flex;
+      align-items: baseline;
+    }
+    .ef-tex-sqrt > .ef-tex-rad {
+      border-top: 1.2px solid currentColor;
+      padding: 0 0.15rem;
+      margin-left: 0.05rem;
+    }
+    html.dark-mode .ef-sol-body {
+      color: #e2e8f0;
+    }
+    html.dark-mode .ef-sol-body strong {
+      color: #f8fafc !important;
+    }
+    html.dark-mode .ef-sol-eq {
+      background-color: rgba(15, 23, 42, 0.72);
+      border-color: rgba(71, 85, 105, 0.6);
+      color: #f1f5f9;
+    }
+    html.dark-mode .ef-ai-diagram-wrap {
+      background-color: rgba(15, 23, 42, 0.78) !important;
+      border-color: #334155 !important;
+    }
+    html.fp-eye-saver-crops img.ef-ai-diagram-img,
+    html.fp-eye-saver-crops #practice-container img.ef-ai-diagram-img,
+    html.fp-eye-saver-crops #cbt-result-view img.ef-ai-diagram-img,
+    html.fp-eye-saver-crops #res-review-list img.ef-ai-diagram-img {
+      filter: none !important;
+      background-color: transparent !important;
+    }
+    html.dark-mode #settings-api-keys-list > div {
+      background-color: #0f172a !important;
+      border-color: #334155 !important;
+    }
+    html.dark-mode #settings-api-keys-list span.font-mono {
+      color: #e2e8f0 !important;
+    }
   
     /* Practice Settings Toggle Switches & Bookmarks Dark Mode */
     .ef-switch { position: relative; display: inline-flex; align-items: center; width: 42px; height: 24px; flex-shrink: 0; }

@@ -245,7 +245,7 @@
         const base = storageMode === 'indexeddb' ? 'IndexedDB Active' : 'Local Storage';
         el.textContent = navigator.onLine ? base : `${base} (Offline)`;
       };
-      const CURRENT_APP_VERSION = 'v3.3.57';
+      const CURRENT_APP_VERSION = 'v3.3.58';
       let _updateCheckInFlight = false;
       const checkForAppUpdate = async (silent = true) => {
         if (!navigator.onLine || _updateCheckInFlight) return;
@@ -572,27 +572,76 @@
       } catch (e) {}
     }
 
+    let _settingsKeysRevealed = false;
     function syncSettingsApiKeyUI() {
+      const poolKeys = (window.efAiKeyPool?.getAll?.() || []).filter((k) => typeof k === 'string' && k.trim().length >= 16);
       const persisted = (localStorage.getItem('examforge_gemini_key') || '').trim();
-      const existing = (document.getElementById('ai-api-key')?.value || state.savedGeminiApiKey || persisted || '').trim();
-      const inp = document.getElementById('settings-api-key-input');
+      const singleFallback = (document.getElementById('ai-api-key')?.value || state.savedGeminiApiKey || persisted || '').trim();
+      const keys = poolKeys.length > 0 ? poolKeys : (singleFallback.length >= 16 ? [singleFallback] : []);
       const badge = document.getElementById('settings-api-status-badge');
-      if (inp && inp.value.trim() !== existing) inp.value = existing;
+      const listEl = document.getElementById('settings-api-keys-list');
+      const wSlider = document.getElementById('settings-ai-workers-slider');
+      const wLbl = document.getElementById('settings-ai-workers-val');
+      const eyeLbl = document.getElementById('settings-api-eye-lbl');
+      const workers = window.efAiKeyPool?.getParallelWorkersCount?.() || state.aiParallelWorkers || 6;
+
       if (badge) {
-        if (persisted) {
-          badge.textContent = 'Saved Locally ✓';
+        if (keys.length > 1) {
+          badge.textContent = `${keys.length} Keys Active ✓`;
           badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600';
-        } else if (existing) {
-          badge.textContent = 'Session Only';
-          badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700';
+        } else if (keys.length === 1) {
+          badge.textContent = '1 Key Saved ✓';
+          badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600';
         } else {
           badge.textContent = 'Not Set';
           badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600';
         }
       }
-    }
+      if (wSlider) wSlider.value = String(workers);
+      if (wLbl) wLbl.textContent = `${workers} worker${workers === 1 ? '' : 's'}`;
+      if (eyeLbl) eyeLbl.textContent = _settingsKeysRevealed ? 'Hide' : 'Show';
+      document.querySelectorAll('[data-key-pool-count]').forEach((el) => {
+        el.textContent = `${keys.length} key${keys.length === 1 ? '' : 's'}`;
+      });
 
-    function openPracticeSettingsModal() {
+      if (listEl) {
+        if (keys.length === 0) {
+          listEl.innerHTML = '<div class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-3 py-2.5 text-center text-[11px] text-slate-400">No keys saved yet. Paste 1 or more Gemini API keys above and click <strong>Add Key(s)</strong>.</div>';
+        } else {
+          const maskFn = window.efAiKeyPool?.mask || ((k) => k.length > 10 ? `${k.slice(0, 6)}…${k.slice(-4)}` : '••••••');
+          listEl.innerHTML = keys.map((k, idx) => `
+            <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-[10px] font-mono text-slate-400 shrink-0">#${idx + 1}</span>
+                <span class="font-mono text-[11px] font-semibold text-slate-800 truncate">${escapeHtml(_settingsKeysRevealed ? k : maskFn(k))}</span>
+                ${idx === 0 ? '<span class="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 shrink-0">Primary</span>' : '<span class="text-[9.5px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">Pool</span>'}
+              </div>
+              <button type="button" data-settings-del-key="${idx}" class="text-[10.5px] font-semibold text-rose-500 hover:text-rose-700 px-1.5 py-0.5 rounded hover:bg-rose-50 shrink-0">Remove</button>
+            </div>`).join('');
+          listEl.querySelectorAll('[data-settings-del-key]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              const i = Number(btn.dataset.settingsDelKey);
+              const next = keys.filter((_, idx) => idx !== i);
+              if (window.efAiKeyPool?.save) {
+                await window.efAiKeyPool.save(next, { persistLocal: true });
+              } else {
+                state.savedGeminiApiKeys = next;
+                state.savedGeminiApiKey = next[0] || '';
+                if (next[0]) localStorage.setItem('examforge_gemini_key', next[0]);
+                else localStorage.removeItem('examforge_gemini_key');
+              }
+              const aiInp = document.getElementById('ai-api-key');
+              if (aiInp) aiInp.value = next[0] || '';
+              syncSettingsApiKeyUI();
+              showToast('Removed API key from pool.', 'info');
+            });
+          });
+        }
+      }
+    }
+    window.syncSettingsApiKeyUI = syncSettingsApiKeyUI;
+
+    async function openPracticeSettingsModal() {
       const s = getPracticeSettings();
       const sSounds = document.getElementById('ps-toggle-sounds');
       const sHide = document.getElementById('ps-toggle-hide-correct');
@@ -610,6 +659,9 @@
       if (typeof syncPdfRenderQualityUI === 'function') syncPdfRenderQualityUI();
       if (sVol) { sVol.value = pct; sVol.disabled = !s.playSounds; }
       if (sVolLbl) sVolLbl.textContent = `${pct}%`;
+      if (window.efAiKeyPool?.load) {
+        try { await window.efAiKeyPool.load(); } catch {}
+      }
       syncSettingsApiKeyUI();
       document.getElementById('practice-settings-modal')?.classList.remove('hidden');
       if (window.lucide) lucide.createIcons();
@@ -623,32 +675,66 @@
         openPracticeSettingsModal();
       });
       document.getElementById('settings-api-key-eye')?.addEventListener('click', () => {
-        const inp = document.getElementById('settings-api-key-input');
-        if (!inp) return;
-        inp.classList.toggle('fp-mask-key');
+        _settingsKeysRevealed = !_settingsKeysRevealed;
+        syncSettingsApiKeyUI();
+      });
+      document.getElementById('settings-ai-workers-slider')?.addEventListener('input', async (ev) => {
+        const w = Math.max(1, Math.min(12, Number(ev.target.value) || 6));
+        const lbl = document.getElementById('settings-ai-workers-val');
+        if (lbl) lbl.textContent = `${w} worker${w === 1 ? '' : 's'}`;
+        if (window.efAiKeyPool?.save) {
+          await window.efAiKeyPool.save(window.efAiKeyPool.getAll(), { workers: w, persistLocal: true });
+        } else {
+          state.aiParallelWorkers = w;
+        }
       });
       document.getElementById('settings-api-key-save')?.addEventListener('click', async () => {
-        const val = (document.getElementById('settings-api-key-input')?.value || '').trim();
-        if (!val) { showToast('Paste a Gemini API key first.', 'info'); return; }
-        await persistApiKey(val, { force: true });
-        state.savedGeminiApiKey = val;
+        const inp = document.getElementById('settings-api-key-input');
+        const raw = (inp?.value || '').trim();
+        if (!raw) { showToast('Paste one or more Gemini API keys first.', 'info'); return; }
+        const parseFn = window.efAiKeyPool?.parseBulk || ((t) => Array.from(new Set(String(t || '').split(/[\r\n,;|\s]+/).map((x) => x.trim()).filter((x) => x.length >= 16))));
+        const found = parseFn(raw);
+        if (found.length === 0) {
+          showToast('No valid API keys detected (paste keys starting with AIza...).', 'error');
+          return;
+        }
+        const prev = window.efAiKeyPool?.getAll?.() || (state.savedGeminiApiKey ? [state.savedGeminiApiKey] : []);
+        const merged = Array.from(new Set([...prev, ...found]));
+        const added = merged.length - prev.length;
+        if (window.efAiKeyPool?.save) {
+          await window.efAiKeyPool.save(merged, { persistLocal: true });
+        } else {
+          await persistApiKey(merged[0], { force: true });
+          state.savedGeminiApiKeys = merged;
+          state.savedGeminiApiKey = merged[0];
+        }
         const aiInp = document.getElementById('ai-api-key');
-        if (aiInp) aiInp.value = val;
+        if (aiInp && !aiInp.value.trim()) aiInp.value = merged[0];
+        if (inp) inp.value = '';
         syncSettingsApiKeyUI();
         if (typeof fetchAvailableGeminiModels === 'function') fetchAvailableGeminiModels(true);
-        showToast('Gemini API key saved locally on this device only!');
+        showToast(added > 0 ? `Added ${added} new API key${added === 1 ? '' : 's'} (${merged.length} total in pool)!` : 'All pasted keys were already saved in your pool.');
       });
-      document.getElementById('settings-api-key-clear')?.addEventListener('click', async () => {
-        try { localStorage.removeItem('examforge_gemini_key'); } catch {}
-        try { await idbPut('meta', { key: 'gemini_api_key', value: '' }); } catch {}
-        state.savedGeminiApiKey = '';
-        const aiInp = document.getElementById('ai-api-key');
-        if (aiInp) aiInp.value = '';
-        const sInp = document.getElementById('settings-api-key-input');
-        if (sInp) sInp.value = '';
-        document.getElementById('ai-key-saved-badge')?.classList.add('hidden');
-        syncSettingsApiKeyUI();
-        showToast('API key cleared', 'info');
+      document.getElementById('settings-api-key-clear')?.addEventListener('click', () => {
+        const curKeys = window.efAiKeyPool?.getAll?.() || (state.savedGeminiApiKey ? [state.savedGeminiApiKey] : []);
+        if (curKeys.length === 0) { showToast('No saved API keys to clear.', 'info'); return; }
+        openModal('Clear All API Keys?', `Remove all ${curKeys.length} saved Gemini API key${curKeys.length === 1 ? '' : 's'} from this browser?`, 'Clear All', async () => {
+          if (window.efAiKeyPool?.save) {
+            await window.efAiKeyPool.save([], { persistLocal: true });
+          } else {
+            try { localStorage.removeItem('examforge_gemini_key'); } catch {}
+            try { await idbPut('meta', { key: 'gemini_api_key', value: '' }); } catch {}
+            state.savedGeminiApiKey = '';
+            state.savedGeminiApiKeys = [];
+          }
+          const aiInp = document.getElementById('ai-api-key');
+          if (aiInp) aiInp.value = '';
+          const sInp = document.getElementById('settings-api-key-input');
+          if (sInp) sInp.value = '';
+          document.getElementById('ai-key-saved-badge')?.classList.add('hidden');
+          syncSettingsApiKeyUI();
+          showToast('Cleared all saved API keys.', 'info');
+        }, true);
       });
       const closeModal = () => document.getElementById('practice-settings-modal')?.classList.add('hidden');
       // Local OCR Companion Settings wiring

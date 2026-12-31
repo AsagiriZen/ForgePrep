@@ -108,6 +108,9 @@
           if (persistLocal) await idbPut('meta', { key: META_WORKERS_ID, value: clamped });
         }
         updateKeyPoolBadges();
+        if (typeof window.syncSettingsApiKeyUI === 'function') {
+          try { window.syncSettingsApiKeyUI(); } catch {}
+        }
         return uniq;
       }
 
@@ -462,7 +465,7 @@
 
       // ---------- 4. Visual Diagram Renderers ----------
       // 4A. Strict Physics SVG Sanitizer (rendered inside <img> data URI for full JS isolation)
-      function sanitizeAiSvg(raw) {
+      function sanitizeAiSvg(raw, { adaptDark = false } = {}) {
         const s = String(raw || '').trim();
         const match = s.match(/<svg[\s\S]*?<\/svg>/i);
         if (!match) return '';
@@ -478,10 +481,61 @@
           .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
           .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:https?:|javascript:|data:)[^"]*"|'\s*(?:https?:|javascript:|data:)[^']*')/gi, '')
           .replace(/url\(\s*['"]?\s*(?:https?:|javascript:|data:)[^)]*\)/gi, 'none');
-        if (!/\bxmlns\s*=/i.test(svg.slice(0, 260))) {
-          svg = svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+        // Inspect opening <svg ...> tag
+        const openTagMatch = svg.match(/^<svg\b[^>]*>/i);
+        if (openTagMatch) {
+          let openTag = openTagMatch[0];
+          if (!/\bxmlns\s*=/i.test(openTag)) {
+            openTag = openTag.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+          }
+          // Derive explicit width/height from viewBox so <img> data URIs never collapse
+          const vbMatch = openTag.match(/\bviewBox\s*=\s*["']\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*["']/i);
+          if (vbMatch) {
+            const vbW = Math.max(40, Math.min(1200, Math.round(parseFloat(vbMatch[3]) || 360)));
+            const vbH = Math.max(40, Math.min(900, Math.round(parseFloat(vbMatch[4]) || 180)));
+            if (!/\bwidth\s*=/i.test(openTag)) openTag = openTag.replace(/^<svg\b/i, `<svg width="${vbW}"`);
+            if (!/\bheight\s*=/i.test(openTag)) openTag = openTag.replace(/^<svg\b/i, `<svg height="${vbH}"`);
+          }
+          if (!/\bfont-family\s*=/i.test(openTag)) {
+            openTag = openTag.replace(/^<svg\b/i, '<svg font-family="system-ui, -apple-system, sans-serif"');
+          }
+          if (adaptDark && !/\bfill\s*=/i.test(openTag)) {
+            openTag = openTag.replace(/^<svg\b/i, '<svg fill="#e2e8f0"');
+          }
+          svg = openTag + svg.slice(openTagMatch[0].length);
+        }
+        // Adapt dark-ink strokes/fills nicely when rendered in Dark Mode
+        if (adaptDark) {
+          svg = svg
+            .replace(/\b(stroke|fill)\s*=\s*(["'])\s*(?:#000000|#000|#0f172a|#111827|#1e293b|#334155|black)\s*\2/gi, '$1=$2#e2e8f0$2')
+            .replace(/\b(fill)\s*=\s*(["'])\s*(?:#ffffff|#fff|white)\s*\2/gi, '$1=$2transparent$2')
+            .replace(/(stroke|fill)\s*:\s*(?:#000000|#000|#0f172a|#111827|#1e293b|#334155|black)\b/gi, '$1:#e2e8f0')
+            .replace(/(fill)\s*:\s*(?:#ffffff|#fff|white)\b/gi, '$1:transparent');
         }
         return svg;
+      }
+
+      function parseVisualJsonSpec(rawBody) {
+        let cleaned = String(rawBody || '')
+          .trim()
+          .replace(/^```(?:json|chem-reaction|math-plot)?\s*/i, '')
+          .replace(/```$/, '')
+          .replace(/[\u201C\u201D]/g, '"')
+          .replace(/[\u2018\u2019]/g, "'")
+          .replace(/,\s*([}\]])/g, '$1')
+          .trim();
+        try {
+          const obj = JSON.parse(cleaned);
+          if (obj && typeof obj === 'object') return obj;
+        } catch {}
+        return parseJsonObjectResilient(cleaned);
+      }
+
+      function formatChemFormulaBadge(text, dark) {
+        const s = escapeHtml(String(text || '').trim())
+          .replace(/([A-Za-z)\]])(\d+)/g, '$1<sub>$2</sub>')
+          .replace(/\^([+\-0-9]+)/g, '<sup>$1</sup>');
+        return `<div class="px-3 py-2 rounded-lg border ${dark ? 'border-slate-600 bg-slate-800/80 text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-800'} text-sm font-semibold font-serif text-center whitespace-nowrap">${s}</div>`;
       }
 
       // 4B. Safe Mathematical Expression Parser (NO eval / NO new Function!)
@@ -814,16 +868,19 @@
         const SD = await ensureSmilesDrawer();
         return new Promise((resolve, reject) => {
           try {
+            const W = 196; const H = 142;
             const svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svgEl.setAttribute('width', '156');
-            svgEl.setAttribute('height', '118');
+            svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+            svgEl.setAttribute('width', String(W));
+            svgEl.setAttribute('height', String(H));
+            svgEl.setAttribute('viewBox', `0 0 ${W} ${H}`);
             const drawer = new SD.SvgDrawer({
-              width: 156,
-              height: 118,
-              bondThickness: 1.4,
-              fontSizeLarge: 9,
-              fontSizeSmall: 6,
-              padding: 12,
+              width: W,
+              height: H,
+              bondThickness: 1.5,
+              fontSizeLarge: 11,
+              fontSizeSmall: 8,
+              padding: 14,
               compactDrawing: false,
               terminalCarbons: false,
               explicitHydrogens: false
@@ -831,7 +888,11 @@
             SD.parse(smiles, (tree) => {
               try {
                 drawer.draw(tree, svgEl, dark ? 'dark' : 'light', false);
+                if (!svgEl.getAttribute('viewBox')) svgEl.setAttribute('viewBox', `0 0 ${W} ${H}`);
                 svgEl.style.background = 'transparent';
+                svgEl.style.maxWidth = '100%';
+                svgEl.style.height = 'auto';
+                svgEl.style.display = 'block';
                 resolve({ html: svgEl.outerHTML, engine: 'SmilesDrawer' });
               } catch (e) { reject(e); }
             }, (err) => reject(err || new Error('Invalid SMILES')));
@@ -847,14 +908,18 @@
           throw new Error('RDKit could not parse SMILES');
         }
         try {
-          let svg = mol.get_svg(166, 122);
+          let svg = mol.get_svg(210, 148);
+          if (!/\bviewBox\s*=/i.test(svg.slice(0, 260))) {
+            svg = svg.replace(/^<svg\b/i, '<svg viewBox="0 0 210 148"');
+          }
+          svg = svg.replace(/^<svg\b/i, '<svg style="max-width:100%;height:auto;display:block;"');
           if (dark) {
             svg = svg
-              .replace(/fill:#FFFFFF/gi, 'fill:transparent')
-              .replace(/stroke:#000000/gi, 'stroke:#e2e8f0')
-              .replace(/fill:#000000/gi, 'fill:#e2e8f0');
+              .replace(/fill:#(?:FFFFFF|fff)/gi, 'fill:transparent')
+              .replace(/stroke:#(?:000000|000)\b/gi, 'stroke:#e2e8f0')
+              .replace(/fill:#(?:000000|000)\b/gi, 'fill:#e2e8f0');
           } else {
-            svg = svg.replace(/fill:#FFFFFF/gi, 'fill:transparent');
+            svg = svg.replace(/fill:#(?:FFFFFF|fff)/gi, 'fill:transparent');
           }
           return { html: svg, engine: 'RDKit' };
         } finally {
@@ -862,10 +927,18 @@
         }
       }
 
-      async function renderSmilesToSvg(smiles, { forceHq = false } = {}) {
+      async function renderSmilesToSvg(smiles, { forceHq = false, label = '' } = {}) {
         const s = String(smiles || '').trim();
-        if (!s) return { html: '', engine: 'none' };
         const dark = isDarkUi();
+        if (!s) {
+          if (label) return { html: formatChemFormulaBadge(label, dark), engine: 'formula' };
+          return { html: '', engine: 'none' };
+        }
+        // Detect non-SMILES placeholder strings like "R-COOH", "Ph-CH2-Br", "Ar-NH2", or generic words
+        const looksLikePlaceholder = /\b(?:R|Ar|Ph|X|Alk|Nu|E\+?)\b|-/.test(s) && !/\[|\]|=|#|\(|\)|c1|C1/.test(s);
+        if (looksLikePlaceholder || /\s/.test(s)) {
+          return { html: formatChemFormulaBadge(label || s, dark), engine: 'formula' };
+        }
         const tryRdkitFirst = forceHq || needsRdkit(s);
         if (tryRdkitFirst) {
           try { return await renderSmilesWithRdkit(s, dark); }
@@ -878,7 +951,7 @@
             try { return await renderSmilesWithRdkit(s, dark); } catch {}
           }
           return {
-            html: `<div class="px-2 py-3 rounded-lg border border-dashed border-slate-300 text-[10px] font-mono text-slate-600 text-center break-all">${escapeHtml(s)}</div>`,
+            html: formatChemFormulaBadge(label || s, dark),
             engine: 'fallback'
           };
         }
@@ -892,69 +965,92 @@
           return;
         }
         const dark = isDarkUi();
-        const renderedSteps = await Promise.all(steps.map((st) => renderSmilesToSvg(st.smiles || '', { forceHq })));
-        const usedEngines = Array.from(new Set(renderedSteps.map((r) => r.engine).filter((e) => e !== 'fallback' && e !== 'none')));
-        const engineLabel = usedEngines.length > 0 ? usedEngines.join(' + ') : 'Text';
+        const renderedSteps = await Promise.all(steps.map((st) => renderSmilesToSvg(st.smiles || '', { forceHq, label: st.label || st.formula || '' })));
+        const usedEngines = Array.from(new Set(renderedSteps.map((r) => r.engine).filter((e) => e !== 'fallback' && e !== 'none' && e !== 'formula')));
+        const engineLabel = usedEngines.length > 0 ? usedEngines.join(' + ') : 'Structure';
 
         const partsHtml = steps.map((st, idx) => {
+          const isFallbackBadge = renderedSteps[idx].engine === 'formula' || renderedSteps[idx].engine === 'fallback';
+          const showLabel = st.label && !isFallbackBadge;
           const card = `
-            <div class="flex flex-col items-center justify-center min-w-[116px] max-w-[180px] shrink-0">
+            <div class="flex flex-col items-center justify-center min-w-[110px] max-w-[210px] px-1 shrink-0">
               <div class="flex items-center justify-center w-full">${renderedSteps[idx].html}</div>
-              ${st.label ? `<span class="mt-0.5 text-[10px] font-semibold ${dark ? 'text-slate-200' : 'text-slate-700'} text-center leading-tight">${escapeHtml(st.label)}</span>` : ''}
-              ${st.role ? `<span class="text-[9.5px] italic ${dark ? 'text-amber-300' : 'text-indigo-700'} text-center leading-tight">↑ ${escapeHtml(st.role)}</span>` : ''}
+              ${showLabel ? `<span class="mt-1 text-[11px] font-semibold ${dark ? 'text-slate-200' : 'text-slate-700'} text-center leading-snug">${escapeHtml(st.label)}</span>` : ''}
+              ${st.role ? `<span class="mt-0.5 text-[10px] font-medium px-1.5 py-0.5 rounded-full ${dark ? 'bg-amber-500/15 text-amber-300' : 'bg-indigo-50 text-indigo-700'} text-center leading-tight">${escapeHtml(st.role)}</span>` : ''}
             </div>`;
           if (idx >= steps.length - 1) return card;
           const ar = arrows[idx] || {};
           const isPlus = ar.type === 'plus' || st.plusAfter === true;
           if (isPlus) {
-            return `${card}<div class="px-1.5 text-base font-bold ${dark ? 'text-slate-300' : 'text-slate-600'} self-center shrink-0">+</div>`;
+            return `${card}<div class="px-1 text-lg font-bold ${dark ? 'text-slate-300' : 'text-slate-600'} self-center shrink-0">+</div>`;
           }
           return `${card}
-            <div class="flex flex-col items-center justify-center px-1.5 min-w-[78px] max-w-[150px] self-center shrink-0">
-              <span class="text-[9.5px] font-semibold text-center leading-tight ${dark ? 'text-sky-300' : 'text-slate-800'} mb-0.5">${escapeHtml(ar.top || '')}</span>
-              <svg width="72" height="12" viewBox="0 0 72 12" xmlns="http://www.w3.org/2000/svg" class="shrink-0">
-                <line x1="2" y1="6" x2="64" y2="6" stroke="${dark ? '#94a3b8' : '#334155'}" stroke-width="1.6"/>
-                <path d="M60 2 L70 6 L60 10" fill="none" stroke="${dark ? '#94a3b8' : '#334155'}" stroke-width="1.6" stroke-linejoin="round"/>
+            <div class="flex flex-col items-center justify-center px-1.5 min-w-[84px] max-w-[165px] self-center shrink-0">
+              <span class="text-[11px] font-semibold text-center leading-tight ${dark ? 'text-sky-300' : 'text-slate-800'} mb-1">${escapeHtml(ar.top || '')}</span>
+              <svg width="82" height="14" viewBox="0 0 82 14" xmlns="http://www.w3.org/2000/svg" class="shrink-0">
+                <line x1="2" y1="7" x2="73" y2="7" stroke="${dark ? '#94a3b8' : '#334155'}" stroke-width="1.8"/>
+                <path d="M68 2.5 L79 7 L68 11.5" fill="none" stroke="${dark ? '#94a3b8' : '#334155'}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
               </svg>
-              <span class="text-[9.5px] text-center leading-tight ${dark ? 'text-slate-400' : 'text-slate-600'} mt-0.5">${escapeHtml(ar.bottom || '')}</span>
+              <span class="text-[10.5px] text-center leading-tight ${dark ? 'text-slate-400' : 'text-slate-600'} mt-1">${escapeHtml(ar.bottom || '')}</span>
             </div>`;
         }).join('');
 
         container.innerHTML = `
-          <div class="my-2 rounded-xl border ${dark ? 'border-slate-700 bg-slate-900/80' : 'border-indigo-200/80 bg-white'} p-2.5 overflow-x-auto">
-            <div class="flex items-center justify-between gap-2 mb-1.5">
-              <span class="text-[10px] font-bold uppercase tracking-wider ${dark ? 'text-indigo-300' : 'text-indigo-700'}">${escapeHtml(spec.title || 'Reaction Mechanism')}</span>
+          <div class="ef-ai-diagram-wrap my-3 rounded-xl border ${dark ? 'border-slate-700 bg-slate-900/75' : 'border-indigo-200/80 bg-white'} p-3.5 overflow-x-auto shadow-2xs">
+            <div class="flex items-center justify-between gap-2 mb-2.5">
+              <span class="text-[10.5px] font-bold uppercase tracking-wider ${dark ? 'text-indigo-300' : 'text-indigo-700'}">${escapeHtml(spec.title || 'Reaction Mechanism')}</span>
               <div class="flex items-center gap-1.5">
-                <span class="text-[9px] font-mono px-1.5 py-0.5 rounded ${dark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'}">${escapeHtml(engineLabel)}</span>
+                <span class="text-[9.5px] font-mono px-1.5 py-0.5 rounded ${dark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'}">${escapeHtml(engineLabel)}</span>
                 <button type="button" data-chem-hq-btn class="text-[9.5px] font-bold px-1.5 py-0.5 rounded border ${forceHq ? 'bg-violet-600 text-white border-violet-600' : (dark ? 'bg-slate-800 text-violet-300 border-slate-600 hover:bg-slate-700' : 'bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100')}" title="Render with RDKit.js WASM (accurate stereochemistry &amp; charges)">HQ</button>
               </div>
             </div>
-            <div class="flex items-center gap-1 flex-nowrap min-w-min pb-1">${partsHtml}</div>
+            <div class="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-3 py-1">${partsHtml}</div>
           </div>`;
         container.querySelector('[data-chem-hq-btn]')?.addEventListener('click', () => {
           renderChemReactionBlock(container, spec, !forceHq);
         });
       }
 
-      // Hook for formatSolutionHtml(): replaces fenced visual blocks BEFORE HTML-escaping
+      // Hook for formatSolutionHtml(): replaces fenced visual blocks AND backticked/bare <svg> BEFORE HTML-escaping
       function extractVisualBlocks(rawText) {
         const blocks = [];
-        const src = String(rawText || '').replace(/```(chem-reaction|diagram-svg|math-plot)\s*\r?\n([\s\S]*?)```/gi, (_, kindRaw, body) => {
-          const kind = kindRaw.toLowerCase();
+        const addBlock = (kind, body) => {
           const idx = blocks.length;
           blocks.push({ kind, body: String(body || '').trim() });
-          return `@@EF_VIS_${idx}@@`;
+          return `\n\n@@EF_VIS_${idx}@@\n\n`;
+        };
+        let src = String(rawText || '');
+        // 1. Standard fenced blocks: chem-reaction, diagram-svg, math-plot, svg, xml, html (with optional newline after tag)
+        src = src.replace(/```(chem-reaction|diagram-svg|math-plot|svg|xml|html)\s*([\s\S]*?)```/gi, (full, kindRaw, body) => {
+          const k = kindRaw.toLowerCase();
+          const b = String(body || '').trim();
+          if (k === 'svg' || k === 'xml' || k === 'html') {
+            return /<svg[\s>]/i.test(b) ? addBlock('diagram-svg', b) : full;
+          }
+          return addBlock(k, b);
         });
+        // 2. Fenced ```json blocks that contain chem-reaction or math-plot schemas
+        src = src.replace(/```json\s*([\s\S]*?)```/gi, (full, body) => {
+          const b = String(body || '').trim();
+          if (/"steps"\s*:\s*\[/.test(b) && /"smiles"\s*:/.test(b)) return addBlock('chem-reaction', b);
+          if (/"fns"\s*:\s*\[/.test(b) && /"xRange"\s*:/.test(b)) return addBlock('math-plot', b);
+          return full;
+        });
+        // 3. Inline backticked or triple-backticked <svg ...>...</svg> (fixes SS-1!)
+        src = src.replace(/`{1,3}\s*(<svg[\s\S]*?<\/svg>)\s*`{1,3}/gi, (_, svgBody) => addBlock('diagram-svg', svgBody));
+        // 4. Bare raw <svg ...>...</svg> anywhere in the solution
+        src = src.replace(/<svg\b[\s\S]*?<\/svg>/gi, (svgBody) => addBlock('diagram-svg', svgBody));
         return { text: src, blocks };
       }
 
       function renderVisualPlaceholderHtml(block) {
         const payloadB64 = b64FromJson(block);
-        return `<div class="ef-ai-visual my-2" data-vis-kind="${escapeHtml(block.kind)}" data-vis-b64="${escapeHtml(payloadB64)}"><div class="text-[10px] text-slate-400 italic py-1.5">Rendering ${escapeHtml(block.kind)}…</div></div>`;
+        return `<div class="ef-ai-visual my-3" data-vis-kind="${escapeHtml(block.kind)}" data-vis-b64="${escapeHtml(payloadB64)}"><div class="text-[11px] text-slate-400 italic py-2 text-center">Rendering ${escapeHtml(block.kind)}…</div></div>`;
       }
 
       async function hydrateAiDiagrams(rootEl = document) {
         const nodes = Array.from((rootEl || document).querySelectorAll('.ef-ai-visual[data-vis-b64]'));
+        const dark = isDarkUi();
         for (const el of nodes) {
           if (el.dataset.visDone === '1') continue;
           el.dataset.visDone = '1';
@@ -962,29 +1058,29 @@
           try { block = jsonFromB64(el.dataset.visB64); } catch { continue; }
           try {
             if (block.kind === 'chem-reaction') {
-              const spec = parseJsonObjectResilient(block.body);
+              const spec = parseVisualJsonSpec(block.body);
               await renderChemReactionBlock(el, spec, false);
             } else if (block.kind === 'diagram-svg') {
-              const cleanSvg = sanitizeAiSvg(block.body);
+              const cleanSvg = sanitizeAiSvg(block.body, { adaptDark: dark });
               if (!cleanSvg) { el.innerHTML = ''; continue; }
               const dataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cleanSvg)}`;
               el.innerHTML = `
-                <div class="my-2 rounded-xl border border-slate-200 bg-white p-2.5 flex flex-col items-center">
-                  <span class="self-start text-[10px] font-bold uppercase tracking-wider text-sky-700 mb-1">Diagram</span>
-                  <img src="${dataUri}" alt="Physics Diagram" class="max-w-full max-h-64 h-auto rounded-lg" />
+                <div class="ef-ai-diagram-wrap my-3 rounded-xl border ${dark ? 'border-slate-700 bg-slate-900/75' : 'border-slate-200 bg-white'} p-3.5 flex flex-col items-center shadow-2xs">
+                  <span class="self-start text-[10px] font-bold uppercase tracking-wider ${dark ? 'text-sky-300' : 'text-sky-700'} mb-2">Diagram</span>
+                  <img src="${dataUri}" alt="Physics Diagram" class="ef-ai-diagram-img w-full max-w-[440px] max-h-72 h-auto rounded-lg object-contain" />
                 </div>`;
             } else if (block.kind === 'math-plot') {
-              const spec = parseJsonObjectResilient(block.body);
+              const spec = parseVisualJsonSpec(block.body);
               const svg = renderMathPlotSvg(spec);
               if (!svg) { el.innerHTML = ''; continue; }
               el.innerHTML = `
-                <div class="my-2 rounded-xl border border-slate-200 bg-white p-2.5 flex flex-col items-center">
-                  <span class="self-start text-[10px] font-bold uppercase tracking-wider text-emerald-700 mb-1">${escapeHtml(spec?.title || 'Function Graph')}</span>
+                <div class="ef-ai-diagram-wrap my-3 rounded-xl border ${dark ? 'border-slate-700 bg-slate-900/75' : 'border-slate-200 bg-white'} p-3.5 flex flex-col items-center shadow-2xs">
+                  <span class="self-start text-[10px] font-bold uppercase tracking-wider ${dark ? 'text-emerald-300' : 'text-emerald-700'} mb-2">${escapeHtml(spec?.title || 'Function Graph')}</span>
                   ${svg}
                 </div>`;
             }
           } catch {
-            el.innerHTML = `<div class="text-[10px] font-mono text-slate-400 italic py-1">Could not render diagram.</div>`;
+            el.innerHTML = `<div class="text-[11px] font-mono text-slate-400 italic py-1.5 text-center">Could not render diagram.</div>`;
           }
         }
       }
@@ -999,25 +1095,31 @@
         }
 
         const visualGuide = /chem/i.test(subjHint)
-          ? `For Organic Chemistry reactions/mechanisms, include a fenced \`\`\`chem-reaction JSON block inside "solution":\n\`\`\`chem-reaction\n{"title":"Reaction Steps","steps":[{"smiles":"c1ccccc1","label":"Benzene"},{"smiles":"O=Cc1ccccc1","label":"Benzaldehyde","role":"Product"}],"arrows":[{"top":"CO + HCl","bottom":"AlCl3"}]}\n\`\`\`\nUse valid canonical SMILES (simple, no brackets errors).`
+          ? `For Organic Chemistry reactions/mechanisms, include a fenced \`\`\`chem-reaction JSON block on its own blank-line-separated paragraph inside "solution":\n\`\`\`chem-reaction\n{"title":"Reaction Steps","steps":[{"smiles":"c1ccccc1","label":"Benzene"},{"smiles":"O=Cc1ccccc1","label":"Benzaldehyde","role":"Product"}],"arrows":[{"top":"CO + HCl","bottom":"AlCl3"}]}\n\`\`\`\nUse ONLY valid canonical SMILES (never use placeholders like R, Ar, Ph, X — use concrete structures like c1ccccc1 or CC). Put reagents/conditions on arrow "top"/"bottom".`
           : (/phys/i.test(subjHint)
-            ? `If a free-body diagram, circuit, optics ray diagram, or vector sketch helps, include a clean minimal \`\`\`diagram-svg fenced block inside "solution" (viewBox="0 0 360 200", crisp dark strokes #0f172a, clear text labels, NO scripts/external links).`
+            ? `If a free-body diagram, circuit, optics ray diagram, or vector sketch helps, include a clean fenced \`\`\`diagram-svg block on its own blank-line-separated paragraph inside "solution" (NEVER wrap <svg> in single backticks!). Use viewBox="0 0 380 180", generous padding so labels never clip or overlap lines/circles, crisp dark strokes #0f172a, clear text labels with font-size="13", and NO scripts/external links.`
             : (/math/i.test(subjHint)
-              ? `If a graph helps (functions, conics, area between curves, roots), include a \`\`\`math-plot fenced JSON block inside "solution":\n\`\`\`math-plot\n{"title":"Graph","xRange":[-4,4],"yRange":[-2,6],"fns":[{"expr":"x^2","label":"y=x^2"}],"points":[{"x":0,"y":0,"label":"(0,0)"}]}\n\`\`\`\nOnly use standard math ops (+,-,*,/,^,sin,cos,tan,log,ln,exp,sqrt,abs,pi,e).`
-              : `Include a visual block (\`\`\`chem-reaction, \`\`\`diagram-svg, or \`\`\`math-plot) only if genuinely helpful.`));
+              ? `If a graph helps (functions, conics, area between curves, roots), include a \`\`\`math-plot fenced JSON block on its own blank-line-separated paragraph inside "solution":\n\`\`\`math-plot\n{"title":"Graph","xRange":[-4,4],"yRange":[-2,6],"fns":[{"expr":"x^2","label":"y=x^2"}],"points":[{"x":0,"y":0,"label":"(0,0)"}]}\n\`\`\`\nOnly use standard math ops (+,-,*,/,^,sin,cos,tan,log,ln,exp,sqrt,abs,pi,e).`
+              : `Include a visual block (\`\`\`chem-reaction, \`\`\`diagram-svg, or \`\`\`math-plot) on its own blank-line-separated paragraph only if genuinely helpful. NEVER wrap <svg> in single backticks.`));
 
         const mistakeLine = userAnswer
-          ? `\nStudent submitted WRONG answer: "${userAnswer}". Briefly point out the likely mistake in 1 line at the start of "solution".`
+          ? `\nStudent submitted WRONG answer: "${userAnswer}". Briefly point out the likely mistake in 1 short sentence as the first paragraph of "solution".`
           : '';
         const explainLine = explainExistingSol && q.solutionImageDataUrl
           ? `\nAn official solution image is attached — unpack skipped steps clearly so a student understands WHY each step works.`
           : '';
 
-        return `You are an expert JEE Main & JEE Advanced tutor.
+        return `You are an expert JEE Main & JEE Advanced tutor writing a textbook-quality worked solution.
 Return ONLY valid JSON with these exact keys:
-- "solution": Full DETAILED step-by-step derivation explaining WHY each step works (use clean LaTeX $...$ / $$...$$). ${visualGuide}
-- "shortcut": A dedicated fast exam-hall shortcut/trick (dimensional analysis, option elimination, limiting case, symmetry, or rapid memory rule). If no reliable shortcut truly exists, explicitly write: "No reliable shortcut — stick to the standard method."
-- "takeaway": One crisp 1-line revision rule/formula to remember.
+- "solution": Clean, well-spaced, step-by-step derivation (NEVER write a single wall of text!). Formatting rules:
+  * Separate every step and paragraph with a blank line (\\n\\n).
+  * Use short, crisp sentences (1-2 lines per paragraph).
+  * Label major stages like **Step 1 — Setup:**, **Step 2 — Apply Law:**, **Step 3 — Solve:**.
+  * Put EVERY important equation or algebraic derivation line on its own display math block using $$...$$ surrounded by blank lines. Use inline $...$ only for small symbols inside prose.
+  * End with a clear final line: **Hence, the correct option is (X).** (or final numerical value).
+  * ${visualGuide}
+- "shortcut": A dedicated fast exam-hall shortcut/trick (dimensional analysis, option elimination, limiting case, symmetry, or rapid memory rule). Use clean spacing and $$...$$ if showing a formula. If no reliable shortcut truly exists, explicitly write: "No reliable shortcut — stick to the standard method."
+- "takeaway": One crisp 1-line revision rule/formula to remember (use clean $...$ LaTeX).
 - "correctAnswer": ${hasKnownKey ? `Verify against official key "${q.correctAnswer || ''}". Return the key you independently derive.` : 'Exact final answer key (e.g. A, B,D, or numerical value).'}
 - "keyMismatchNote": Empty string "" if your derivation matches the official key; otherwise explain briefly why they differ.
 ${mistakeLine}${explainLine}
@@ -1412,25 +1514,27 @@ Subject: ${q.subject || 'General'} | Chapter: ${q.topic || ''} | Type: ${q.type}
         const solHtml = window.formatSolutionHtml ? window.formatSolutionHtml(q.aiSolution) : escapeHtml(q.aiSolution);
         const scText = String(q.aiShortcut || '').trim();
         const scHtml = scText ? (window.formatSolutionHtml ? window.formatSolutionHtml(scText) : escapeHtml(scText)) : '';
+        const tkText = String(q.aiTakeaway || '').trim();
+        const tkHtml = tkText ? (window.formatSolutionHtml ? window.formatSolutionHtml(tkText, { inline: true }) : escapeHtml(tkText)) : '';
         return `
-          <div class="space-y-2 ${compact ? 'mt-2' : 'mt-2.5'}">
-            <div class="rounded-xl border border-violet-200 bg-violet-50/40 p-3 space-y-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <span class="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-violet-700">✨ AI Detailed Solution</span>
-                <button type="button" data-ai-regen-sol class="text-[10.5px] font-semibold text-violet-700 hover:underline">↻ Regenerate</button>
+          <div class="space-y-3 ${compact ? 'mt-2.5' : 'mt-3'}">
+            <div class="rounded-xl border border-violet-200 bg-violet-50/40 p-4 sm:p-5 space-y-2.5">
+              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-violet-200/60">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-violet-700">✨ AI Detailed Solution</span>
+                <button type="button" data-ai-regen-sol class="text-[11px] font-semibold text-violet-700 hover:underline">↻ Regenerate</button>
               </div>
-              ${q.aiKeyMismatch ? `<div class="rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-1.5 text-[11px] text-amber-900"><strong>⚠ Verify Key:</strong> ${escapeHtml(q.aiKeyMismatch)}</div>` : ''}
-              <div class="text-xs sm:text-sm leading-relaxed whitespace-pre-line text-slate-800">${solHtml}</div>
+              ${q.aiKeyMismatch ? `<div class="rounded-lg bg-amber-50 border border-amber-300 px-3 py-2 text-[12px] text-amber-900"><strong>⚠ Verify Key:</strong> ${escapeHtml(q.aiKeyMismatch)}</div>` : ''}
+              <div class="ef-sol-body text-[13.5px] sm:text-[14.5px] leading-[1.7] text-slate-800">${solHtml}</div>
             </div>
             ${scText ? `
-              <div class="rounded-xl border border-amber-300/90 bg-amber-50/80 p-3 space-y-1">
-                <span class="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-amber-800">⚡ Shortcut / Trick</span>
-                <div class="text-xs sm:text-[13px] leading-relaxed whitespace-pre-line text-amber-950">${scHtml}</div>
+              <div class="rounded-xl border border-amber-300/90 bg-amber-50/80 p-3.5 sm:p-4 space-y-1.5">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-800">⚡ Shortcut / Trick</span>
+                <div class="ef-sol-body text-[13px] sm:text-[14px] leading-[1.68] text-amber-950">${scHtml}</div>
               </div>` : ''}
-            ${q.aiTakeaway ? `
-              <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-[11px] text-teal-900">
-                <span><strong>📌 Suggested Takeaway:</strong> ${escapeHtml(q.aiTakeaway)}</span>
-                <button type="button" data-ai-save-takeaway class="px-2 py-0.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white font-bold text-[10.5px] shrink-0">Save Note</button>
+            ${tkText ? `
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50/70 px-3.5 py-2 text-[12px] sm:text-[13px] leading-relaxed text-teal-900">
+                <span class="min-w-0"><strong>📌 Suggested Takeaway:</strong> ${tkHtml}</span>
+                <button type="button" data-ai-save-takeaway class="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] shrink-0">Save Note</button>
               </div>` : ''}
           </div>`;
       }

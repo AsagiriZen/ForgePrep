@@ -554,7 +554,7 @@
               <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <button id="practice-hint-btn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold shadow-2xs shrink-0" title="Get a non-spoiling AI hint before checking">💡 Hint</button>
                 <button id="practice-reattempt-btn" type="button" class="hidden px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold shadow-2xs shrink-0" title="Shortcut: Shift+R">↻ Solve Again</button>
-                <button id="practice-check-btn" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs shrink-0">${q.type === 'Subjective' ? 'Show Solution' : 'Check Answer'}</button>
+                <button id="practice-check-btn" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs shrink-0" title="Check Answer (V or Enter)">${q.type === 'Subjective' ? 'Show Solution' : 'Check Answer'}<span class="hidden sm:inline opacity-75 font-mono text-[10px]"> (V)</span></button>
                 <button id="practice-next-btn" class="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-2xs disabled:opacity-40 shrink-0" ${state.practiceIndex >= state.practiceList.length - 1 ? 'disabled' : ''}>Next →</button>
               </div>
             </div>
@@ -628,7 +628,7 @@
           fb.classList.remove('hidden');
           fb.className = 'rounded-xl p-3.5 border border-amber-200 bg-amber-50/80 text-amber-950 space-y-1';
           const hHtml = window.formatSolutionHtml ? window.formatSolutionHtml(res.hint) : escapeHtml(res.hint);
-          fb.innerHTML = `<div class="text-[10.5px] font-bold uppercase tracking-wider text-amber-800">💡 Hint (No Spoiler)</div><div class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${hHtml}</div>`;
+          fb.innerHTML = `<div class="text-[10.5px] font-bold uppercase tracking-wider text-amber-800">💡 Hint (No Spoiler)</div><div class="ef-sol-body text-[13px] sm:text-sm leading-[1.65]">${hHtml}</div>`;
           window.efHydrateAiDiagrams?.(fb);
           hBtn.textContent = '💡 Hint';
         } catch (err) {
@@ -919,7 +919,7 @@
             </div>
             ${q.answerKeyImageDataUrl ? `<img src="${q.answerKeyImageDataUrl}" alt="Answer Key" class="max-w-full max-h-24 h-auto rounded-lg border border-violet-200 bg-white p-1" />` : ''}
             ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Bundled Answer" class="max-w-full h-auto rounded-lg border border-blue-200 bg-white" />` : ''}
-            ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
+            ${q.solution ? `<div class="ef-sol-body text-[13.5px] sm:text-[14.5px] leading-[1.7] text-slate-800">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</div>` : ''}
             ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q) : ''}
             ${(!q.solution && !q.solutionImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No solution attached yet. Click <strong>✨ AI Solution</strong> above or check the Solution PDF.</p>` : ''}
             <div class="flex items-center gap-2 pt-2 border-t border-blue-200/70">
@@ -970,7 +970,11 @@
         return;
       }
 
-      if (!String(state.practiceSelected).trim()) { showToast('Select or enter an answer first.', 'info'); return; }
+      if (!String(state.practiceSelected).trim()) {
+        // Allow checking answer without selecting an option: reveal answer & solution cleanly without logging a fake wrong attempt
+        revealPracticeObjectiveSolution(q, true, true, { checkedWithoutSelection: true });
+        return;
+      }
       state.practiceChecked = true;
       clearInterval(state.practiceTimerId);
       if (q?.id) { state.elapsedByQId = state.elapsedByQId || {}; state.elapsedByQId[q.id] = state.practiceTimerSec; }
@@ -1032,7 +1036,8 @@
       revealPracticeObjectiveSolution(q, correct);
     }
 
-    function revealPracticeObjectiveSolution(q, correct, isSolutionMode = false) {
+    function revealPracticeObjectiveSolution(q, correct, isSolutionMode = false, opts = {}) {
+      const checkedWithoutSelection = Boolean(opts && opts.checkedWithoutSelection);
       state.practiceChecked = true;
       document.getElementById('practice-verify-sol-btn')?.classList.remove('hidden');
       state.practiceWrongPending = false;
@@ -1066,9 +1071,11 @@
             : 'rounded-xl p-3 sm:p-4 border border-rose-200 bg-rose-50 text-rose-900 space-y-2.5 sm:space-y-3';
         }
         const displayCorrectAns = isOptionBasedType(q.type) ? (normalizeMultiCorrect(q.correctAnswer) || q.correctAnswer || '—') : (q.correctAnswer || '—');
-        const headerLabel = isSolutionMode
-          ? `Solution Mode — Correct Answer: ${escapeHtml(displayCorrectAns)} (Previously attempted ${q.stats?.attempts || 1}×)`
-          : (correct ? 'Correct Answer!' : `Incorrect — Correct Answer is ${escapeHtml(displayCorrectAns)}`);
+        const headerLabel = checkedWithoutSelection
+          ? `Answer Revealed (No option selected) — Correct Answer: ${escapeHtml(displayCorrectAns)}`
+          : (isSolutionMode
+            ? `Solution Mode — Correct Answer: ${escapeHtml(displayCorrectAns)} (Previously attempted ${q.stats?.attempts || 1}×)`
+            : (correct ? 'Correct Answer!' : `Incorrect — Correct Answer is ${escapeHtml(displayCorrectAns)}`));
         const srsBadge = (q.srs && q.srs.intervalDays)
           ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 shrink-0" title="Spaced Repetition schedule">SRS: ${q.srs.intervalDays}d</span>`
           : '';
@@ -1078,7 +1085,7 @@
             <span class="font-bold text-sm">${headerLabel}</span>
             <div class="flex items-center gap-2 shrink-0">
               ${srsBadge}
-              <span class="text-xs font-mono opacity-75">${isSolutionMode ? 'Solved earlier' : `Solved in ${formatTime(state.practiceTimerSec)}`}</span>
+              <span class="text-xs font-mono opacity-75">${checkedWithoutSelection ? `Checked at ${formatTime(state.practiceTimerSec)}` : (isSolutionMode ? 'Solved earlier' : `Solved in ${formatTime(state.practiceTimerSec)}`)}</span>
             </div>
           </div>
           ${(!correct && !isSolutionMode && typeof renderPracticeErrorReasonPillsHtml === 'function') ? renderPracticeErrorReasonPillsHtml(q, state.practiceCurrentAttemptErrTag) : ''}
@@ -1110,7 +1117,7 @@
             </div>
             <button type="button" id="fb-gen-ai-sol-mobile-btn" class="sm:hidden w-full text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white">${(q.solution || q.solutionImageDataUrl) ? '✨ Explain with AI' : '✨ AI Solution'}</button>
             <div id="prac-sol-body" class="${solCollapsed ? 'hidden' : 'space-y-2'}">
-              ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line text-slate-800">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
+              ${q.solution ? `<div class="ef-sol-body text-[13.5px] sm:text-[14.5px] leading-[1.7] text-slate-800">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</div>` : ''}
               ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Worked Solution" class="max-w-full h-auto rounded-lg border border-slate-200 bg-white" />` : ''}
               ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q) : ''}
               ${(!q.solution && !q.solutionImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No worked solution attached yet. Click <strong>✨ AI Solution</strong> above or <strong>+ Add Solution</strong>.</p>` : ''}

@@ -2413,6 +2413,13 @@
         const keyUpper = e.key.toUpperCase();
 
         if (inPractice) {
+          if (keyUpper === 'V' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            if (!state.practiceChecked || state.practiceWrongPending) {
+              e.preventDefault();
+              document.getElementById('practice-check-btn')?.click();
+            }
+            return;
+          }
           if (keyUpper === 'R') {
             e.preventDefault();
             if (e.shiftKey && state.practiceChecked) {

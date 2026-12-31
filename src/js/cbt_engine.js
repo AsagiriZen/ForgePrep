@@ -964,7 +964,7 @@
           </div>
           ${q.answerKeyImageDataUrl ? `<img src="${q.answerKeyImageDataUrl}" alt="Answer Key" class="max-w-full max-h-24 h-auto rounded-lg border border-violet-200 bg-white p-1" />` : ''}
           ${q.solutionImageDataUrl ? `<img src="${q.solutionImageDataUrl}" alt="Worked Solution" class="max-w-full h-auto rounded-lg border border-slate-200 bg-white" />` : ''}
-          ${q.solution ? `<p class="text-xs sm:text-sm leading-relaxed whitespace-pre-line">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</p>` : ''}
+          ${q.solution ? `<div class="ef-sol-body text-[13.5px] sm:text-[14.5px] leading-[1.7]">${(window.formatSolutionHtml ? window.formatSolutionHtml(q.solution) : escapeHtml(q.solution))}</div>` : ''}
           ${window.efRenderAiSolutionBlockHtml ? window.efRenderAiSolutionBlockHtml(q, { compact: true }) : ''}
           ${(!q.solution && !q.solutionImageDataUrl && !q.answerKeyImageDataUrl && !q.aiSolution) ? `<p class="text-xs text-slate-500 italic">No worked solution image/text attached yet. Click <strong>✨ AI Solution</strong> or check Solution PDF above.</p>` : ''}
         </div>

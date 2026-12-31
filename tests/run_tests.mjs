@@ -500,14 +500,14 @@ test('v3.3.45: idbPut preserves light-stub images & chapter rename/merge/split f
   assert.ok(flushMatches.length >= 3, `Expected >= 3 immediate flushQuestionsLightIndexNow() calls (move/merge/split), got ${flushMatches.length}`);
 });
 
-test('v3.3.57 Lockstep version bump across index.html and sw.js', () => {
+test('v3.3.58 Lockstep version bump across index.html and sw.js', () => {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.ok(html.includes('>v3.3.57</span>'), 'Sidebar version badge must be v3.3.57');
-  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.57';"), 'CURRENT_APP_VERSION must be v3.3.57');
-  assert.ok(html.includes("appVersion: 'v3.3.57'"), 'appVersion fields must be v3.3.57');
-  assert.ok(html.includes('Using cached v3.3.57.'), 'Offline fallback toast must be v3.3.57');
-  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.57';"), 'sw.js CACHE_NAME must match v3.3.57 in lockstep');
+  assert.ok(html.includes('>v3.3.58</span>'), 'Sidebar version badge must be v3.3.58');
+  assert.ok(html.includes("const CURRENT_APP_VERSION = 'v3.3.58';"), 'CURRENT_APP_VERSION must be v3.3.58');
+  assert.ok(html.includes("appVersion: 'v3.3.58'"), 'appVersion fields must be v3.3.58');
+  assert.ok(html.includes('Using cached v3.3.58.'), 'Offline fallback toast must be v3.3.58');
+  assert.ok(sw.includes("const CACHE_NAME = 'examforge-offline-v3.3.58';"), 'sw.js CACHE_NAME must match v3.3.58 in lockstep');
 });
 
 test('v3.3.45 Item 12: Edit Q/Sol Crop switches to view-import (never blank pdf2cbt) and returns to active Practice question', () => {
@@ -1105,6 +1105,31 @@ test('v3.3.57 Anti-freeze fixes: O(1) PDF lookup, viewport-only lazy hydration, 
   assert.ok(p4.includes('const MAX_BUCKET_SCAN = 120;') && p4.includes('const metaById = new Map();'), 'findCrossBookPyqDuplicates must precompute fields and sub-bucket to prevent O(N^2) freezes');
 });
 
+test('v3.3.58 SVG/chem extraction, spaced solution formatting, Check Answer without selection + V keybind, and inline multi-key Settings UI', () => {
+  const studio = fs.readFileSync(path.join(ROOT, 'src/js/ai_soln_studio.js'), 'utf8');
+  const sc = fs.readFileSync(path.join(ROOT, 'src/js/v32_scorecard.js'), 'utf8');
+  const pm = fs.readFileSync(path.join(ROOT, 'src/js/practice_mode.js'), 'utf8');
+  const wire = fs.readFileSync(path.join(ROOT, 'src/js/ui_wiring.js'), 'utf8');
+  const modals = fs.readFileSync(path.join(ROOT, 'src/html/modals.html'), 'utf8');
+  const settingsJs = fs.readFileSync(path.join(ROOT, 'src/js/theme_settings.js'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf8');
+
+  // SS-1: SVG + Chem reaction + spaced textbook solution + rendered takeaway math
+  assert.ok(studio.includes('parseVisualJsonSpec') && studio.includes('formatChemFormulaBadge'), 'AI studio must tolerate trailing commas and render formula badges when SMILES fails');
+  assert.ok(studio.includes('ef-ai-diagram-img') && css.includes('#practice-container img.ef-ai-diagram-img'), 'AI SVG diagrams must be excluded from eye-saver crop inversion');
+  assert.ok(studio.includes("window.formatSolutionHtml(tkText, { inline: true })"), 'Suggested Takeaway must render LaTeX instead of raw escaped $...$');
+  assert.ok(sc.includes('declutterSolutionParagraph') && css.includes('.ef-sol-eq') && css.includes('.ef-sol-p'), 'Solution renderer must space paragraphs and display equations cleanly');
+
+  // SS-3: Check Answer without selection + V keybind
+  assert.ok(!pm.includes("Select or enter an answer first."), 'Check Answer must no longer block when no option is selected');
+  assert.ok(pm.includes('checkedWithoutSelection: true'), 'Check Answer without selection must reveal solution cleanly without fake wrong attempt');
+  assert.ok(wire.includes("keyUpper === 'V' && !e.ctrlKey && !e.metaKey && !e.altKey"), 'Practice Mode must bind V key to Check Answer without conflicting with options A-D');
+
+  // SS-4: Inline multi-key pool UI directly inside Settings card
+  assert.ok(modals.includes('<textarea id="settings-api-key-input"') && modals.includes('id="settings-api-keys-list"') && modals.includes('id="settings-ai-workers-slider"'), 'Settings modal must expose inline multi-key paste box, key pool list, and parallel workers slider');
+  assert.ok(settingsJs.includes('window.syncSettingsApiKeyUI = syncSettingsApiKeyUI;') && !modals.includes('Manage Gemini API Key Pool ('), 'Settings must manage multi-key pool directly in the top card instead of a buried bottom button');
+});
+
 async function runBehavioralChecks() {
   const name = 'v3.3.54 Behavioral check: computePdfFingerprint, getReferencedPdfIdsSet, strict PDF lookup & deleteSavedTestsByIds';
   try {
@@ -1237,6 +1262,18 @@ async function runAiStudioBehavioralChecks() {
     assert.strictEqual(f(2), 7, 'Safe math parser must evaluate 2*(2^2)+sin(0)-1 = 7');
     const g = mockWin.efCompileSafeMathExpr('sqrt(x) + abs(-3)');
     assert.strictEqual(g(9), 6, 'Safe math parser must evaluate sqrt(9)+abs(-3) = 6');
+
+    // 4. Backticked & bare <svg> extraction + viewBox sizing + dark-mode adaptation (v3.3.58 SS-1)
+    const backticked = 'Step 1 done. `<svg viewBox="0 0 360 100"><line x1="0" y1="50" x2="360" y2="50" stroke="#0f172a"/></svg>` Next.';
+    const ext1 = mockWin.efExtractVisualBlocks(backticked);
+    assert.strictEqual(ext1.blocks.length, 1, 'Backticked inline <svg> must be extracted as a diagram block');
+    assert.strictEqual(ext1.blocks[0].kind, 'diagram-svg');
+    const ext2 = mockWin.efExtractVisualBlocks('```json\n{"title":"Rxn","steps":[{"smiles":"c1ccccc1"}]}\n```');
+    assert.strictEqual(ext2.blocks.length, 1, 'Fenced ```json chem-reaction block must be auto-detected');
+    assert.strictEqual(ext2.blocks[0].kind, 'chem-reaction');
+    const sized = mockWin.efSanitizeAiSvg('<svg viewBox="0 0 360 100"><circle cx="50" cy="50" r="8" fill="#0f172a"/></svg>', { adaptDark: true });
+    assert.ok(/width="360"/.test(sized) && /height="100"/.test(sized), 'Sanitizer must derive explicit width/height from viewBox');
+    assert.ok(sized.includes('#e2e8f0'), 'Dark-mode adaptation must lighten dark strokes/fills');
 
     console.log(`  [PASS] ${name}`);
     passed++;

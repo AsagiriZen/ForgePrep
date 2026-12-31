@@ -573,51 +573,73 @@
         let s = String(tex || '').trim();
         const symMap = {
           '\\implies': '⇒', '\\Rightarrow': '⇒', '\\iff': '⇔', '\\Leftrightarrow': '⇔',
-          '\\to': '→', '\\rightarrow': '→', '\\leftarrow': '←',
+          '\\to': '→', '\\rightarrow': '→', '\\leftarrow': '←', '\\leftrightarrow': '↔',
           '\\neq': '≠', '\\ne': '≠', '\\le': '≤', '\\leq': '≤', '\\ge': '≥', '\\geq': '≥',
-          '\\approx': '≈', '\\equiv': '≡', '\\pm': '±', '\\mp': '∓',
+          '\\approx': '≈', '\\equiv': '≡', '\\propto': '∝', '\\sim': '∼',
+          '\\pm': '±', '\\mp': '∓',
           '\\times': '×', '\\cdot': '·', '\\div': '÷', '\\infty': '∞',
           '\\alpha': 'α', '\\beta': 'β', '\\gamma': 'γ', '\\delta': 'δ', '\\Delta': 'Δ',
-          '\\theta': 'θ', '\\lambda': 'λ', '\\mu': 'μ', '\\pi': 'π', '\\sigma': 'σ',
-          '\\phi': 'φ', '\\omega': 'ω', '\\Omega': 'Ω',
+          '\\varepsilon': 'ε', '\\epsilon': 'ε', '\\theta': 'θ', '\\Theta': 'Θ',
+          '\\lambda': 'λ', '\\Lambda': 'Λ', '\\mu': 'μ', '\\nu': 'ν', '\\pi': 'π',
+          '\\rho': 'ρ', '\\sigma': 'σ', '\\Sigma': 'Σ', '\\tau': 'τ',
+          '\\phi': 'φ', '\\Phi': 'Φ', '\\psi': 'ψ', '\\omega': 'ω', '\\Omega': 'Ω',
+          '\\partial': '∂', '\\nabla': '∇', '\\sum': '∑', '\\int': '∫',
+          '\\parallel': '∥', '\\perp': '⊥', '\\angle': '∠', '\\triangle': '△',
           '\\in': '∈', '\\notin': '∉', '\\subset': '⊂', '\\subseteq': '⊆',
           '\\cup': '∪', '\\cap': '∩', '\\forall': '∀', '\\exists': '∃',
-          '\\therefore': '∴', '\\because': '∵', '\\degree': '°', '\\circ': '°'
+          '\\therefore': '∴', '\\because': '∵', '\\degree': '°', '\\circ': '°',
+          '\\ldots': '…', '\\cdots': '⋯', '\\dots': '…',
+          '\\langle': '⟨', '\\rangle': '⟩',
+          '\\qquad': '&emsp;', '\\quad': '&ensp;', '\\;': ' ', '\\,': '&#8201;', '\\!': ''
         };
-        s = s.replace(/\\left\s*([(\[{|])/g, '$1').replace(/\\right\s*([)\]}|])/g, '$1');
+        s = s.replace(/\\left\s*([(\[{|.])/g, (_, ch) => ch === '.' ? '' : ch)
+             .replace(/\\right\s*([)\]}|.])/g, (_, ch) => ch === '.' ? '' : ch);
         s = s.replace(/\\([{}])/g, '$1');
-        s = s.replace(/\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]*)\}/g, '$1');
-        // Stacked fractions (supports 1 level of nested braces inside num/den)
+        // Vector & hat accents
+        s = s.replace(/\\(?:vec|overrightarrow)\s*\{([^{}]+)\}/g, '<span class="ef-tex-vec">$1</span>');
+        s = s.replace(/\\hat\s*\{([^{}]+)\}/g, '<span class="ef-tex-hat">$1</span>');
+        s = s.replace(/\\hat\s*([A-Za-z])/g, '<span class="ef-tex-hat">$1</span>');
+        s = s.replace(/\\(?:bar|overline)\s*\{([^{}]+)\}/g, '<span class="ef-tex-bar">$1</span>');
+        s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|mathbb)\s*\{([^{}]*)\}/g, '$1');
+        // Stacked fractions (supports nested braces inside num/den)
         for (let pass = 0; pass < 3; pass++) {
           const next = s.replace(/\\d?frac\s*\{((?:[^{}]|\{[^{}]*\})+)\}\s*\{((?:[^{}]|\{[^{}]*\})+)\}/g, (_, num, den) => (
-            `<span class="inline-flex flex-col items-center align-middle mx-0.5 leading-tight text-[0.86em]"><span class="border-b border-current px-0.5">${num}</span><span class="px-0.5">${den}</span></span>`
+            `<span class="ef-tex-frac"><span class="ef-tex-num">${num}</span><span class="ef-tex-den">${den}</span></span>`
           ));
           if (next === s) break;
           s = next;
         }
-        s = s.replace(/\\sqrt\s*\{([^{}]+)\}/g, '√($1)');
-        s = s.replace(/\\(log|ln|sin|cos|tan|sec|csc|cot|lim|max|min|det|exp)\b/g, '<span class="not-italic font-medium">$1</span>');
+        s = s.replace(/\\sqrt\s*\{((?:[^{}]|\{[^{}]*\})+)\}/g, '<span class="ef-tex-sqrt">√<span class="ef-tex-rad">$1</span></span>');
+        s = s.replace(/\\(log|ln|sin|cos|tan|sec|csc|cot|lim|max|min|det|exp)\b/g, '<span class="not-italic font-sans font-medium">$1</span>');
         for (const [k, v] of Object.entries(symMap)) {
           s = s.split(k).join(v);
         }
         s = s.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9+\-])/g, '<sup>$1</sup>');
         s = s.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
         s = s.replace(/\s*,\s*/g, ', ');
-        return `<span class="font-serif px-0.5">${s}</span>`;
+        return `<span class="ef-tex-math">${s}</span>`;
       }
 
-      window.formatSolutionHtml = function formatSolutionHtml(raw) {
+      // Gently split cluttered single-paragraph AI solutions into clean readable steps (outside tokens)
+      function declutterSolutionParagraph(p) {
+        const s = String(p || '').trim();
+        if (s.length < 240 || s.includes('\n')) return s;
+        return s.replace(/([.!?])\s+(?=(?:\*\*Step\b|Step\s+\d+|Simplifying[:\s]|Dividing\s+by\b|Setting\s+the\b|Substituting\b|Using\s+(?:the\s+)?[A-Z]|From\s+(?:the\s+|eq)|For\s+the\s+(?:net|equilibrium|system|given|total)|Now,\s|Therefore,\s|Hence,\s|Thus,\s|Combining\b|Integrating\b|Differentiating\b|Applying\b|Comparing\b|Equating\b|Taking\s+))/g, '$1\n\n');
+      }
+
+      window.formatSolutionHtml = function formatSolutionHtml(raw, opts = {}) {
+        const inlineOnly = Boolean(opts && opts.inline);
         const rawStr = String(raw || '');
         const visExtracted = (typeof window.efExtractVisualBlocks === 'function')
           ? window.efExtractVisualBlocks(rawStr)
           : { text: rawStr, blocks: [] };
         let safe = typeof escapeHtml === 'function' ? escapeHtml(visExtracted.text) : visExtracted.text;
-        // Extract $$...$$ and $...$ math segments first so markdown bold doesn't touch math *
+        // Extract $$...$$ and $...$ math segments first so markdown bold / paragraph splitting never touches math
         const mathTokens = [];
         safe = safe.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => {
           const id = `@@MATH_BLK_${mathTokens.length}@@`;
-          mathTokens.push(`<div class="my-1.5 pl-2">${renderLatexFragment(inner)}</div>`);
-          return id;
+          mathTokens.push(`<div class="ef-sol-eq">${renderLatexFragment(inner)}</div>`);
+          return inlineOnly ? id : `\n\n${id}\n\n`;
         });
         safe = safe.replace(/\$([^$\n]+?)\$/g, (_, inner) => {
           const id = `@@MATH_INL_${mathTokens.length}@@`;
@@ -626,7 +648,31 @@
         });
         // Markdown bold & inline code
         safe = safe.replace(/\*\*([^*\n]+?)\*\*/g, '<strong class="font-bold text-slate-900">$1</strong>');
-        safe = safe.replace(/`([^`\n]+?)`/g, '<code class="px-1 py-0.5 rounded bg-slate-100 text-[0.9em]">$1</code>');
+        safe = safe.replace(/`([^`\n]+?)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-100 text-[0.9em] font-mono">$1</code>');
+
+        if (!inlineOnly) {
+          // Split into clean spaced blocks (visuals, display equations, and step paragraphs)
+          const rawBlocks = safe.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+          const expanded = [];
+          for (const blk of rawBlocks) {
+            if (/^@@(?:MATH_BLK|EF_VIS)_(\d+)@@$/.test(blk)) {
+              expanded.push(blk);
+            } else {
+              const splitSub = declutterSolutionParagraph(blk).split(/\n{2,}/).map((x) => x.trim()).filter(Boolean);
+              for (const sub of splitSub) expanded.push(sub);
+            }
+          }
+          safe = expanded.map((blk) => {
+            if (/^@@(?:MATH_BLK|EF_VIS)_\d+@@$/.test(blk)) return blk;
+            const withBr = blk.replace(/\r?\n/g, '<br>');
+            // Style numbered / "Step X" lines nicely
+            if (/^<strong[^>]*>(?:Step\s+\d+|Method\s+\d+|Case\s+\d+|Hence|Final Answer)/i.test(withBr)) {
+              return `<p class="ef-sol-p ef-sol-step">${withBr}</p>`;
+            }
+            return `<p class="ef-sol-p">${withBr}</p>`;
+          }).join('');
+        }
+
         // Restore rendered math
         safe = safe.replace(/@@MATH_(?:BLK|INL)_(\d+)@@/g, (_, idx) => mathTokens[Number(idx)] || '');
         // Restore diagram placeholders (rendered by window.efHydrateAiDiagrams)
